@@ -30,6 +30,12 @@ POST /api/v1/containers/{id}/ipv6
 
 如果宿主机没有公网 IPv6 或上游没有正确路由，面板中分配出的地址也无法从公网访问。
 
+### KVM 公网 IPv6 出站
+
+默认仍使用宿主机 IPv6 出站。若上游支持路由并放行分配给 KVM 虚拟机的独立公网 IPv6，可为 `clicd` 服务设置 `CLICD_KVM_IPV6_NAT66=0`（systemd drop-in 的 `[Service]` 段使用 `Environment=CLICD_KVM_IPV6_NAT66=0`）并重启服务，以保留虚拟机的源地址。该设置对宿主机上的 KVM 虚拟机生效，不影响 IPv4 或 LXC NAT；留空或设为 `1` 则保留原行为。
+
+已有宿主机切换到路由模式后，用 `ip6tables -t nat -S POSTROUTING` 检查规则。旧的 `MASQUERADE` 规则没有归属标记，可能是管理员配置的，因此在路由模式下 CLICD 不会自动删除。请只移除已确认不再需要的对应虚拟机规则，并同步检查是否有持久化防火墙配置会恢复它们。已有连接可能继续使用旧映射，验证时请发起新的 IPv6 连接。
+
 ## IPv6 NAT（NAT66）
 
 宿主机只有一个公网 IPv6 `/128` 时，可在「网络与路由」启用 IPv6 NAT，让容器通过 ULA 内网地址共享该公网 IPv6。ULA 不是独立公网地址池，不能直接从公网访问；入站服务使用 `[宿主机 IPv6]:外部端口 → [容器 ULA]:内部端口` 映射。

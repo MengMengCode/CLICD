@@ -30,6 +30,12 @@ POST /api/v1/containers/{id}/ipv6
 
 If the host has no public IPv6 or the upstream network is not routing the prefix correctly, assigned addresses will not be reachable from the public internet.
 
+### KVM public IPv6 egress
+
+KVM guests continue to use the host's IPv6 for egress by default. If the upstream routes and permits the guest's assigned public IPv6 address, set `CLICD_KVM_IPV6_NAT66=0` in the `clicd` service environment to preserve the guest's source address. On systemd, put `Environment=CLICD_KVM_IPV6_NAT66=0` in the `[Service]` section of a drop-in and restart the service. This applies to the host's KVM guests, not to IPv4 or LXC NAT. Leave the setting unset or use `1` to keep the previous behavior.
+
+When switching an existing host to routed egress, inspect `ip6tables -t nat -S POSTROUTING` after restarting. CLICD does not remove existing untagged `MASQUERADE` rules in routed mode because they may belong to the administrator. Remove only confirmed obsolete rules for the guests switching to routed egress and update any persistent firewall configuration that restores them. Verify with a new IPv6 connection, since existing connections may retain their old translation.
+
 ## Public IPv4
 
 Public IPv4 assignment selects from public IPv4 addresses detected on the host, or from `public_ipv4s` specified through the API. Creation fields include:
