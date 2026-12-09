@@ -1582,7 +1582,7 @@ LXC_NETMASK="${LXC_NAT_NETMASK}"
 LXC_NETWORK="${LXC_NAT_SUBNET}"
 LXC_DHCP_RANGE="${LXC_NAT_DHCP_START},${LXC_NAT_DHCP_END}"
 LXC_DHCP_MAX="${LXC_NAT_DHCP_MAX}"
-LXC_DHCP_CONFILE=""
+LXC_DHCP_CONFILE="/etc/dnsmasq.d-available/clicd-lxc.conf"
 LXC_DOMAIN=""
 EOF
 }
@@ -1602,6 +1602,17 @@ configure_lxc_nat_network() {
         ip link delete lxcbr0 >/dev/null 2>&1 || true
     fi
 
+    mkdir -p /etc/dnsmasq.d-available
+    if [ ! -f /etc/dnsmasq.d-available/clicd-lxc.hosts ]; then
+        install -m 0644 /dev/null /etc/dnsmasq.d-available/clicd-lxc.hosts
+    fi
+    printf '%s\n' 'dhcp-hostsfile=/etc/dnsmasq.d-available/clicd-lxc.hosts' > /etc/dnsmasq.d-available/clicd-lxc.conf
+    chmod 0644 /etc/dnsmasq.d-available/clicd-lxc.conf
+
+    LXC_DHCP_CONFIG_CHANGED=0
+    if ! grep -Fq 'LXC_DHCP_CONFILE="/etc/dnsmasq.d-available/clicd-lxc.conf"' /etc/default/lxc-net 2>/dev/null; then
+        LXC_DHCP_CONFIG_CHANGED=1
+    fi
     write_lxc_network_config /etc/default/lxc-net
     case "$OS_ID" in
         alpine)
@@ -1673,6 +1684,13 @@ setup_runtime_services() {
 
     if is_systemd; then
         systemd_enable_now_if_exists lxcfs.service
+        if [ "${LXC_DHCP_CONFIG_CHANGED:-0}" = "1" ] && systemctl is-active --quiet lxc-net.service; then
+            if active=$(lxc-ls --active 2>/dev/null) && [ -z "$active" ]; then
+                systemctl restart lxc-net.service || warn "LXC DHCP 配置已更新，重启 lxc-net.service 失败。"
+            else
+                warn "LXC DHCP 配置已更新。请在容器停机后重启 lxc-net.service，以启用连续 IPv4 分配。"
+            fi
+        fi
         systemd_enable_now_if_exists lxc-net.service
         systemd_enable_now_if_exists lxc.service
         if systemd_unit_exists libvirtd.service; then

@@ -34,6 +34,8 @@ func TestSQLiteConfigMigratesLegacyJSONAndPersists(t *testing.T) {
 			Virtualization:   "lxc",
 			Template:         "debian-12",
 			Status:           "running",
+			MACAddress:       "00:16:3e:00:00:01",
+			FixedNATIPv4:     "10.0.3.160",
 			PortMappingLimit: 2,
 			SnapshotLimit:    3,
 			PortMappings: []PortMapping{{
@@ -63,7 +65,7 @@ func TestSQLiteConfigMigratesLegacyJSONAndPersists(t *testing.T) {
 			ContainerName: "ct2",
 			Status:        "pending",
 			CreatedAt:     "2026-06-07 17:29:02",
-			Config:        `{"name":"ct2","template_id":"debian-12","vcpu":1,"ram_mb":512,"disk_gb":5,"extra_ports":[80,443],"nat_port_mappings":[{"host_port":30080,"container_port":80,"protocol":"tcp","description":"HTTP"}],"management_port":30022,"assign_ipv6":true}`,
+			Config:        `{"name":"ct2","template_id":"debian-12","vcpu":1,"ram_mb":512,"disk_gb":5,"extra_ports":[80,443],"nat_port_mappings":[{"host_port":30080,"container_port":80,"protocol":"tcp","description":"HTTP"}],"management_port":30022,"assign_ipv6":true,"fixed_nat_ipv4":"10.0.3.161","fixed_nat_mac":"00:16:3e:00:00:02"}`,
 		}},
 		EnabledImages: []string{"debian-12"},
 		CustomKVMImages: []CustomKVMImage{{
@@ -118,6 +120,9 @@ func TestSQLiteConfigMigratesLegacyJSONAndPersists(t *testing.T) {
 	if len(cfg.Containers) != 1 || len(cfg.Containers[0].PortMappings) != 1 {
 		t.Fatalf("legacy config was not migrated: %+v", cfg.Containers)
 	}
+	if c := cfg.Containers[0]; c.FixedNATIPv4 != "10.0.3.160" || c.MACAddress != "00:16:3e:00:00:01" {
+		t.Fatalf("reserved IPv4 identity was not restored: %+v", c)
+	}
 	if len(cfg.Tasks) != 1 || !strings.Contains(cfg.Tasks[0].Config, `"extra_ports":[80,443]`) {
 		t.Fatalf("task config was not restored from sqlite columns: %+v", cfg.Tasks)
 	}
@@ -126,6 +131,9 @@ func TestSQLiteConfigMigratesLegacyJSONAndPersists(t *testing.T) {
 	}
 	if !strings.Contains(cfg.Tasks[0].Config, `"management_port":30022`) {
 		t.Fatalf("task management port was not restored from sqlite: %+v", cfg.Tasks)
+	}
+	if task := parseSavedTaskConfig(cfg.Tasks[0].Config); task.FixedNATIPv4 != "10.0.3.161" || task.FixedNATMAC != "00:16:3e:00:00:02" {
+		t.Fatalf("queued IPv4 reservation was not restored: %+v", task)
 	}
 	if cfg.TaskConcurrency != DefaultTaskConcurrency {
 		t.Fatalf("legacy task concurrency = %d, want default %d", cfg.TaskConcurrency, DefaultTaskConcurrency)

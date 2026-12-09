@@ -685,6 +685,9 @@ export const updateResourceLimit = (id: ContainerIdentifier, data: {
 export const addPortMapping = (id: ContainerIdentifier, data: PortMapping) =>
   api.post<APIResponse<PortMapping[]>>(`/containers/${id}/port-mappings`, data)
 
+export const updateIPv4NATQuota = (id: ContainerIdentifier, limit: number) =>
+  api.put<APIResponse<{ port_mapping_limit: number }>>(`/containers/${id}/ipv4-nat-quota`, { port_mapping_limit: limit })
+
 export const updatePortMapping = (id: ContainerIdentifier, index: number, data: PortMapping) =>
   api.put<APIResponse<PortMapping[]>>(`/containers/${id}/port-mappings/${index}`, data)
 
@@ -1044,8 +1047,12 @@ export const getTasks = () =>
 export const deleteTask = (taskId: string) =>
   api.delete<APIResponse>(`/tasks/${taskId}`)
 
-export const batchCreate = (containers: CreateContainerRequest[]) =>
-  api.post<APIResponse<string[]>>('/batch-create', { containers })
+interface BatchCreateResponse extends APIResponse<string[]> {
+  ipv4_plan?: { addresses: string[]; start?: string; skipped?: string[] }
+}
+
+export const batchCreate = (containers: CreateContainerRequest[], contiguousIPv4?: { start?: string }) =>
+  api.post<BatchCreateResponse>('/batch-create', { containers, contiguous_ipv4: contiguousIPv4 })
 
 export const batchAction = (action: string, containers: number[], templateId?: string) =>
   api.post<APIResponse>('/batch-action', { action, containers, template_id: templateId })

@@ -245,6 +245,15 @@ func (q *TaskQueue) restoreTaskState() {
 		addTaskEvent(task, "queued", "服务重启后恢复排队")
 		q.enqueueTask(task)
 	}
+	if err == nil || err == config.ErrHistoryStoreUnavailable {
+		var pending []lxc.ContainerConfig
+		for _, task := range q.createQueue {
+			pending = append(pending, task.Config)
+		}
+		if restoreErr := lxc.RestoreNATIPv4Reservations(pending); restoreErr != nil {
+			fmt.Printf("Restore reserved LXC IPv4 addresses failed: %v\n", restoreErr)
+		}
+	}
 	q.persistTasks()
 	// The queue now owns recovery. Keep the compatibility field empty until its
 	// next transition, matching the old RestoreTasks contract.

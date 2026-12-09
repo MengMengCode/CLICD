@@ -412,6 +412,7 @@ Scopes in the last column apply to API keys. An API key bound to container UUIDs
 | POST | `/api/v1/containers/{id}/port-mappings` | Add port mapping | `container:network` |
 | PUT | `/api/v1/containers/{id}/port-mappings/{index}` | Update port mapping | `container:network` |
 | DELETE | `/api/v1/containers/{id}/port-mappings/{index}` | Delete port mapping | `container:network` |
+| PUT | `/api/v1/containers/{id}/ipv4-nat-quota` | Adjust an existing IPv4 NAT quota with `{"port_mapping_limit": 3}` | `admin:access` |
 | GET | `/api/v1/containers/{id}/ipv6-port-mappings` | Read IPv6 NAT state and effective mappings | `container:network` |
 | POST | `/api/v1/containers/{id}/ipv6-port-mappings` | Add an independent IPv6 port mapping | `container:network` |
 | PUT | `/api/v1/containers/{id}/ipv6-port-mappings/{index}` | Update an independent IPv6 port mapping | `container:network` |

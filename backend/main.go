@@ -60,6 +60,9 @@ func main() {
 	if isServerMode || (!isTerminal && !isCliMode) {
 		installShutdownStateCapture()
 
+		if err := lxc.PrepareNATIPv4Host(); err != nil {
+			fmt.Printf("Prepare LXC DHCP reservations: %v\n", err)
+		}
 		// Restore persisted state
 		api.ConfigureTaskQueue(cfg.TaskConcurrency)
 		api.RestoreTasks()

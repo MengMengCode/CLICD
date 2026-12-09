@@ -254,6 +254,8 @@ type ContainerConfig struct {
 	ManagementPort       int                        `json:"management_port,omitempty"`
 	PortMappingCount     int                        `json:"port_mapping_count"`
 	AssignNAT            *bool                      `json:"assign_nat,omitempty"`
+	FixedNATIPv4         string                     `json:"fixed_nat_ipv4,omitempty"`
+	FixedNATMAC          string                     `json:"fixed_nat_mac,omitempty"`
 	LANIPv4Mode          string                     `json:"lan_ipv4_mode,omitempty"`
 	LANInterface         string                     `json:"lan_interface,omitempty"`
 	LANIPv4Address       string                     `json:"lan_ipv4_address,omitempty"`
@@ -634,6 +636,10 @@ func (m *Manager) CreateContainer(cfg ContainerConfig) error {
 		_ = m.cleanupContainerStorage(lxcName)
 		return err
 	}
+	if err := m.useReservedNATIPv4MAC(lxcName, cfg.FixedNATIPv4, cfg.FixedNATMAC); err != nil {
+		_ = m.cleanupContainerStorage(lxcName)
+		return err
+	}
 	cfg.ReportProgress("resources", "配置 CPU、内存与网络限制")
 	if cfg.WantsLANIPv4() {
 		iface, err := m.applyLANIPv4Config(lxcName, cfg)
@@ -722,6 +728,7 @@ func (m *Manager) CreateContainer(cfg ContainerConfig) error {
 		IOWriteMBps:          cfg.IOWriteMBps,
 		Status:               "stopped",
 		IP:                   "",
+		FixedNATIPv4:         cfg.FixedNATIPv4,
 		LANIPv4Mode:          normalizedLANIPv4Mode(cfg.LANIPv4Mode),
 		LANInterface:         strings.TrimSpace(cfg.LANInterface),
 		LANIPv4Address:       strings.TrimSpace(cfg.LANIPv4Address),
@@ -2160,6 +2167,14 @@ func (m *Manager) StartContainer(id int) error {
 		return fmt.Errorf("container not found: %d", id)
 	}
 	lxcName := c.LxcName()
+	alreadyRunning := false
+	if c.FixedNATIPv4 != "" {
+		if err := verifyNATIPv4Reservation(c.FixedNATIPv4, c.MACAddress); err != nil {
+			return err
+		}
+		status, _ := m.GetContainerStatus(lxcName)
+		alreadyRunning = status == "running"
+	}
 	previousNAT6 := c.IPv6NATAddress
 	if err := prepareIPv6NATAddress(c); err != nil {
 		return err
@@ -2221,14 +2236,16 @@ func (m *Manager) StartContainer(id int) error {
 	if err := m.PrepareDataDisks(&initialIPv6); err != nil {
 		return err
 	}
-	logFile, consoleLog, output, err := m.startLXCContainerDaemon(lxcName)
-	if err != nil {
-		config.UpdateContainerStatus(id, "stopped")
-		return lxcStartupError(fmt.Sprintf("failed to start container: %v, output: %s", err, output), logFile, consoleLog)
-	}
-	if err := m.waitForLXCStartup(lxcName, logFile, consoleLog); err != nil {
-		config.UpdateContainerStatus(id, "stopped")
-		return err
+	if !alreadyRunning {
+		logFile, consoleLog, output, err := m.startLXCContainerDaemon(lxcName)
+		if err != nil {
+			config.UpdateContainerStatus(id, "stopped")
+			return lxcStartupError(fmt.Sprintf("failed to start container: %v, output: %s", err, output), logFile, consoleLog)
+		}
+		if err := m.waitForLXCStartup(lxcName, logFile, consoleLog); err != nil {
+			config.UpdateContainerStatus(id, "stopped")
+			return err
+		}
 	}
 
 	config.UpdateContainerStatusAndRestore(id, "running", true)
@@ -2236,8 +2253,8 @@ func (m *Manager) StartContainer(id int) error {
 	var ip string
 	for retry := 0; retry < 10; retry++ {
 		time.Sleep(2 * time.Second)
-		ip, err = m.GetContainerIP(lxcName)
-		if err == nil && ip != "" {
+		if observed, err := m.GetContainerIP(lxcName); err == nil && observed != "" {
+			ip = observed
 			break
 		}
 	}
@@ -2256,6 +2273,9 @@ func (m *Manager) StartContainer(id int) error {
 		} else if repairErr != nil {
 			fmt.Printf("Warning: failed to prepare IPv4 for %s: %v\n", lxcName, repairErr)
 		}
+	}
+	if err := m.checkReservedNATIPv4(id, ip); err != nil {
+		return err
 	}
 
 	if ip != "" {
@@ -2749,6 +2769,7 @@ func (m *Manager) DestroyContainer(id int) error {
 	if config.FindContainer(id) != nil {
 		return fmt.Errorf("container destroyed but config entry still exists: %d", id)
 	}
+	ReleaseUnusedNATIPv4(diskSnapshot.FixedNATIPv4, diskSnapshot.MACAddress)
 	fmt.Printf("Container %d destroyed\n", id)
 	return nil
 }
@@ -3813,6 +3834,12 @@ func (m *Manager) ReinstallContainer(id int, templateID string, authConfig ...Co
 	if err := m.PrepareDataDisks(&dataDiskSnapshot); err != nil {
 		return err
 	}
+	if c.FixedNATIPv4 != "" {
+		if err := verifyNATIPv4Reservation(c.FixedNATIPv4, c.MACAddress); err != nil {
+			config.UpdateContainerStatus(id, "stopped")
+			return err
+		}
+	}
 	logFile, consoleLog, output, err := m.startLXCContainerDaemon(lxcName)
 	if err != nil {
 		fmt.Printf("Warning: failed to start container after reinstall: %v\n", err)
@@ -3835,6 +3862,9 @@ func (m *Manager) ReinstallContainer(id int, templateID string, authConfig ...Co
 			break
 		}
 		time.Sleep(2 * time.Second)
+	}
+	if err := m.checkReservedNATIPv4(id, ip); err != nil {
+		return err
 	}
 	if ip != "" {
 		c.IP = ip

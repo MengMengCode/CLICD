@@ -752,6 +752,7 @@ func NewIdentity(source config.Container, name, poolID string) config.Container 
 	c.StoragePoolID = poolID
 	c.DiskImage = ""
 	c.MACAddress = ""
+	c.FixedNATIPv4 = ""
 	c.Status = "stopped"
 	c.RestoreOnHostBoot = false
 	c.IP = ""

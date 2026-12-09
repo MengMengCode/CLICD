@@ -205,6 +205,8 @@ func HandleSingleContainer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setIPv6NATSync(w, r, id)
+	case action == "ipv4-nat-quota" && r.Method == http.MethodPut:
+		updateIPv4NATQuota(w, r, id, parts[0])
 	case action == "port-mappings" && r.Method == http.MethodGet:
 		if !requireScope(w, r, "container:read") {
 			return
@@ -317,6 +319,10 @@ func createContainer(w http.ResponseWriter, r *http.Request) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &cfg); err != nil {
 		jsonResponse(w, http.StatusBadRequest, APIResponse{Success: false, Message: "Invalid request body"})
+		return
+	}
+	if cfg.FixedNATIPv4 != "" || cfg.FixedNATMAC != "" {
+		jsonResponse(w, http.StatusBadRequest, APIResponse{Success: false, Message: "Use contiguous_ipv4 on the batch creation endpoint to reserve private IPv4 addresses"})
 		return
 	}
 	_ = json.Unmarshal(body, &fields)

@@ -398,6 +398,12 @@ func defaultPortMappingHostIP(assignments []config.PublicIPv4Assignment) string 
 	return DefaultPortMappingHostIP(assignments)
 }
 
+func (m *Manager) SetIPv4NATPortQuota(id, limit int) error {
+	portMappingMutationMu.Lock()
+	defer portMappingMutationMu.Unlock()
+	return config.SetContainerIPv4NATQuota(id, limit)
+}
+
 // AddPortMapping adds a NAT rule to a container
 func (m *Manager) AddPortMapping(id int, pm config.PortMapping) ([]config.PortMapping, error) {
 	portMappingMutationMu.Lock()

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"clicd/internal/config"
+	"clicd/internal/lxc"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -24,9 +25,10 @@ type LoginResponse struct {
 }
 
 type APIResponse struct {
-	Success bool        `json:"success"`
-	Message string      `json:"message,omitempty"`
-	Data    interface{} `json:"data,omitempty"`
+	Success  bool                  `json:"success"`
+	Message  string                `json:"message,omitempty"`
+	Data     interface{}           `json:"data,omitempty"`
+	IPv4Plan *lxc.BatchNATIPv4Plan `json:"ipv4_plan,omitempty"`
 }
 
 type authContextKey struct{}

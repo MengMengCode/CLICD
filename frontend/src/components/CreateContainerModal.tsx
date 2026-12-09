@@ -87,6 +87,8 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
   const [templates, setTemplates] = useState<Template[]>([])
   const [loading, setLoading] = useState(false)
   const [batchCount, setBatchCount] = useState(1)
+  const [contiguousIPv4, setContiguousIPv4] = useState(false)
+  const [preferredIPv4, setPreferredIPv4] = useState('')
   const [form, setForm] = useState<CreateContainerRequest>(defaultForm)
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null)
   const [hostReport, setHostReport] = useState<HostProbeReport | null>(null)
@@ -248,6 +250,9 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
   const lanIPv4Enabled = form.lan_ipv4_mode === 'dhcp' || form.lan_ipv4_mode === 'static'
   const lanStaticEnabled = form.lan_ipv4_mode === 'static'
   const natEnabled = form.assign_nat !== false && !lanIPv4Enabled
+  const canReservePrivateIPv4 = batchCount > 1 && form.virtualization === 'lxc' && natEnabled
+  const reservePrivateIPv4 = canReservePrivateIPv4 && contiguousIPv4
+  const contiguousIPv4Label = language === 'en' ? 'Consecutive private IPv4 addresses' : '连续内网 IPv4'
   const lanInterfaces = useMemo(() => getLANDHCPInterfaces(hostReport), [hostReport])
   const defaultLANInterface = lanInterfaces[0]?.name || ''
   const customNATMappings = form.nat_port_mappings || []
@@ -433,13 +438,34 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
       })
     }
 
+    const preferredStart = preferredIPv4.trim()
+    if (reservePrivateIPv4 && preferredStart && !isIPv4Address(preferredStart)) {
+      dialog.alert(
+        language === 'en' ? 'Invalid IPv4 address' : 'IPv4 地址格式错误',
+        language === 'en' ? 'Enter a valid starting IPv4 address.' : '请输入有效的起始 IPv4 地址。',
+      )
+      return
+    }
+
     setLoading(true)
     try {
-      await batchCreate(containers)
+      const { data } = await batchCreate(containers, reservePrivateIPv4 ? { start: preferredStart || undefined } : undefined)
       await onSuccess(containers)
       onClose()
       setBatchCount(1)
+      setContiguousIPv4(false)
+      setPreferredIPv4('')
       setForm({ ...defaultForm, template_id: templates[0]?.id || '', allowed_image_ids: templates[0]?.id ? [templates[0].id] : [], image_limit_configured: true })
+      if (data.ipv4_plan?.addresses.length) {
+        const { addresses, skipped } = data.ipv4_plan
+        const range = `${addresses[0]} – ${addresses[addresses.length - 1]}`
+        const shown = skipped?.slice(0, 8).join(', ')
+        const remaining = (skipped?.length || 0) - 8
+        const occupied = shown && (remaining > 0 ? `${shown}, +${remaining}` : shown)
+        void dialog.alert(contiguousIPv4Label, occupied
+          ? (language === 'en' ? `Reserved ${range}. Occupied addresses skipped: ${occupied}.` : `已预留 ${range}，已避开占用地址 ${occupied}。`)
+          : (language === 'en' ? `Reserved ${range}.` : `已预留 ${range}。`))
+      }
     } catch (err: unknown) {
       const error = err as { response?: { data?: { message?: string } } }
       dialog.alert('创建失败', error.response?.data?.message || '请稍后重试')
@@ -1064,6 +1090,24 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
                   </span>
                 )}
               </div>
+              {canReservePrivateIPv4 && (
+                <div className="mt-3 space-y-2 border-t border-border pt-3">
+                  <Label className="flex items-start gap-3">
+                    <Checkbox className="mt-1" checked={contiguousIPv4} onCheckedChange={value => setContiguousIPv4(value === true)} />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-foreground">{contiguousIPv4Label}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {language === 'en' ? 'Reserve the next available block in container order.' : '按容器顺序自动预留下一段完整空闲的地址。'}
+                      </span>
+                    </span>
+                  </Label>
+                  {contiguousIPv4 && (
+                    <Field layout="row" htmlFor="create-private-ipv4-start" label={language === 'en' ? 'Preferred starting IPv4' : '首选起始 IPv4'}>
+                      <Input id="create-private-ipv4-start" className="font-mono" value={preferredIPv4} onChange={event => setPreferredIPv4(event.target.value)} placeholder={t('自动选择')} />
+                    </Field>
+                  )}
+                </div>
+              )}
               {natEnabled && (
                 <div className="mt-2 min-w-0 space-y-2 sm:pl-6" style={{ containerType: 'inline-size' }}>
                   <div className="space-y-1">
@@ -1294,6 +1338,7 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
             <h3 className="mb-2 text-sm font-semibold text-foreground">{t('网络配置')}</h3>
             <dl className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
               <ReviewItem label={t('主要网络')} value={networkSummary} />
+              {reservePrivateIPv4 && <ReviewItem label={contiguousIPv4Label} value={preferredIPv4.trim() || t('自动选择')} />}
               <ReviewItem
                 label={networkText.publicIPv6}
                 value={form.assign_ipv6 ? `${form.ipv6_count || 1} ${t('个地址')}` : t('未启用')}

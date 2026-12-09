@@ -87,6 +87,7 @@ import {
   updateTrafficLimit,
   updateResourceLimit,
   updateContainerName,
+  updateIPv4NATQuota,
   updatePortMapping,
   SubUser,
 } from '../services/api'
@@ -172,6 +173,9 @@ export default function ContainerDetail() {
   const vncFullscreenRef = useRef<HTMLDivElement>(null)
   const [vncFullscreen, setVncFullscreen] = useState(false)
   const [showNat, setShowNat] = useState(false)
+  const [portQuotaDraft, setPortQuotaDraft] = useState<string | null>(null)
+  const [savingPortQuota, setSavingPortQuota] = useState(false)
+  const [portQuotaError, setPortQuotaError] = useState('')
   const [showIPAssign, setShowIPAssign] = useState(false)
   const [savingIPAssign, setSavingIPAssign] = useState(false)
   const [ipv4AssignMode, setIPv4AssignMode] = useState<IPAssignMode>('clear')
@@ -1059,6 +1063,33 @@ export default function ContainerDetail() {
   const mappingLimit = Math.max(container.port_mapping_limit || 0, mappingCount)
   const hasNATQuota = mappingLimit > 0
   const canAddMapping = hasNATQuota && mappingCount < mappingLimit
+  const canUpdatePortQuota = !isSubUser && container.port_mapping_limit > 0
+  const showIPv4MappingControls = hasNATQuota && (!hasIndependentIPv4 || canUpdatePortQuota)
+  const inheritedIPv6MappingCount = container.ipv6_nat_sync_ipv4 === false && !container.ipv6_port_mapping_limit
+    ? container.ipv6_port_mappings?.length || 0
+    : 0
+  const minimumPortQuota = Math.max(1, mappingCount, inheritedIPv6MappingCount)
+  const savePortQuota = async () => {
+    if (!containerIdentifier || !canUpdatePortQuota || portQuotaDraft === null || savingPortQuota) return
+    const limit = Number(portQuotaDraft)
+    if (!Number.isInteger(limit) || limit < minimumPortQuota || limit > 64) {
+      setPortQuotaError(t('请输入有效的端口配额，配额不得低于已分配数量。'))
+      return
+    }
+    setSavingPortQuota(true)
+    setPortQuotaError('')
+    try {
+      const response = await updateIPv4NATQuota(containerIdentifier, limit)
+      const savedLimit = response.data.data?.port_mapping_limit ?? limit
+      setContainer(current => current?.id === container.id ? { ...current, port_mapping_limit: savedLimit } : current)
+      setPortQuotaDraft(null)
+    } catch (err: unknown) {
+      const error = err as { response?: { data?: { message?: string } } }
+      setPortQuotaError(error.response?.data?.message || t('保存端口配额失败'))
+    } finally {
+      setSavingPortQuota(false)
+    }
+  }
   const hasFirewallIPv4 = hasIndependentIPv4 || hasNATQuota
   const hasFirewallIPv6 = hasIndependentIPv6 || hasIPv6NAT
   const firewallNetworkOptions: Array<{ value: NonNullable<FirewallRule['network']>; label: string }> = []
@@ -1203,7 +1234,7 @@ export default function ContainerDetail() {
                 管理链接
               </ActionButton>
             )}
-            {!hasIndependentIPv4 && hasNATQuota && (
+            {showIPv4MappingControls && (
               <ActionButton onClick={() => setShowNat(true)}>
                 <Settings className="w-3.5 h-3.5" />
                 IPv4 NAT 管理
@@ -1383,7 +1414,7 @@ export default function ContainerDetail() {
           key={container.id}
           containerId={container.id}
           isSubUser={isSubUser}
-          refreshKey={JSON.stringify([ipv6NATAddress, container.ipv6_nat_sync_ipv4, container.ipv6_port_mapping_limit, container.ipv6_port_mappings, container.port_mappings])}
+          refreshKey={JSON.stringify([ipv6NATAddress, container.ipv6_nat_sync_ipv4, container.ipv6_port_mapping_limit, container.ipv6_port_mappings, container.port_mapping_limit, container.port_mappings])}
           onUpdated={fetchContainer}
         />
       )}
@@ -2123,10 +2154,10 @@ export default function ContainerDetail() {
         </Modal>
       )}
 
-      {showNat && !hasIndependentIPv4 && (
-        <Modal dismissible={!(savingMapping)} title="IPv4 NAT 端口管理" onClose={() => { setShowNat(false); setDraft(emptyDraft); setShowMappingEditor(false) }} wide extra={
+      {showNat && showIPv4MappingControls && (
+        <Modal dismissible={!savingMapping && !savingPortQuota} title="IPv4 NAT 端口管理" onClose={() => { setShowNat(false); setDraft(emptyDraft); setShowMappingEditor(false); setPortQuotaDraft(null); setPortQuotaError('') }} wide extra={
           !isSubUser && canAddMapping && (
-            <Button variant="default" onClick={openAddMapping} className="h-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs">
+            <Button variant="default" onClick={openAddMapping} disabled={portQuotaDraft !== null} className="h-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs">
               <Plus className="w-3.5 h-3.5" />添加映射
             </Button>
           )
@@ -2140,10 +2171,41 @@ export default function ContainerDetail() {
                   <span>未分配 IPv4 NAT 端口配额</span>
                 )}
               </div>
-              {!isSubUser && hasNATQuota && !canAddMapping && (
-                <div className="text-xs text-amber-600">已达到管理员分配的 IPv4 NAT 端口配额</div>
-              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {!isSubUser && hasNATQuota && !canAddMapping && (
+                  <span className="text-xs text-amber-600">已达到管理员分配的 IPv4 NAT 端口配额</span>
+                )}
+                {canUpdatePortQuota && portQuotaDraft === null && (
+                  <Button variant="outline" onClick={() => setPortQuotaDraft(String(container.port_mapping_limit))} className="h-auto gap-1.5 px-2.5 py-1.5 text-xs">
+                    <Pencil className="h-3.5 w-3.5" />{t('调整端口配额')}
+                  </Button>
+                )}
+              </div>
             </div>
+            {canUpdatePortQuota && portQuotaDraft !== null && (
+              <Card className="space-y-3 px-4 py-3">
+                <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); void savePortQuota() }}>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ipv4-nat-port-quota">{t('IPv4 NAT 端口配额')}</Label>
+                    <Input
+                      id="ipv4-nat-port-quota"
+                      type="number"
+                      required
+                      min={minimumPortQuota}
+                      max={64}
+                      step={1}
+                      value={portQuotaDraft}
+                      onChange={event => { setPortQuotaDraft(event.target.value); setPortQuotaError('') }}
+                      disabled={savingPortQuota}
+                      className="w-32"
+                    />
+                  </div>
+                  <Button variant="ghost" type="button" disabled={savingPortQuota} onClick={() => { setPortQuotaDraft(null); setPortQuotaError('') }}>{t('取消')}</Button>
+                  <Button type="submit" disabled={savingPortQuota}><Save className="h-4 w-4" />{t(savingPortQuota ? '保存中...' : '保存')}</Button>
+                </form>
+                {portQuotaError && <Alert variant="destructive" role="alert">{portQuotaError}</Alert>}
+              </Card>
+            )}
             <MappingTable mappings={container.port_mappings || []} publicHost={publicHost} onEdit={openEditMapping} onDelete={isSubUser ? () => {} : removeMapping} isSubUser={isSubUser} />
           </div>
         </Modal>

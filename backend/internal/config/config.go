@@ -142,6 +142,7 @@ type Container struct {
 	Status                        string                 `json:"status"`
 	RestoreOnHostBoot             bool                   `json:"restore_on_host_boot,omitempty"`
 	IP                            string                 `json:"ip"`
+	FixedNATIPv4                  string                 `json:"fixed_nat_ipv4,omitempty"`
 	LANIPv4Mode                   string                 `json:"lan_ipv4_mode,omitempty"`
 	LANInterface                  string                 `json:"lan_interface,omitempty"`
 	LANIPv4Address                string                 `json:"lan_ipv4_address,omitempty"`
@@ -1639,6 +1640,8 @@ func AllocateContainerID() int {
 
 // RemoveContainer removes a container from config by ID
 func RemoveContainer(id int) bool {
+	allocationMu.Lock()
+	defer allocationMu.Unlock()
 	for i, c := range AppConfig.Containers {
 		if c.ID == id {
 			removeSubUserContainerAccess(c.Name, c.UUID)

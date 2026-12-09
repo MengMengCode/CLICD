@@ -412,6 +412,7 @@ curl --fail-with-body -H "X-API-Key: $CLICD_API_KEY" \
 | POST | `/api/v1/containers/{id}/port-mappings` | 添加端口映射 | `container:network` |
 | PUT | `/api/v1/containers/{id}/port-mappings/{index}` | 更新端口映射 | `container:network` |
 | DELETE | `/api/v1/containers/{id}/port-mappings/{index}` | 删除端口映射 | `container:network` |
+| PUT | `/api/v1/containers/{id}/ipv4-nat-quota` | 调整已启用 IPv4 NAT 的实例配额，提交 `{"port_mapping_limit": 3}` | `admin:access` |
 | GET | `/api/v1/containers/{id}/ipv6-port-mappings` | IPv6 NAT 状态与端口映射清单 | `container:network` |
 | POST | `/api/v1/containers/{id}/ipv6-port-mappings` | 添加独立 IPv6 端口映射 | `container:network` |
 | PUT | `/api/v1/containers/{id}/ipv6-port-mappings/{index}` | 修改独立 IPv6 端口映射 | `container:network` |

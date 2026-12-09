@@ -19,6 +19,10 @@ Port mappings include:
 | External port | The host port exposed to the outside. |
 | Internal port | The service port inside the container. |
 
+When creating multiple LXC NAT4 containers, enable **Consecutive private IPv4 addresses** in **Network configuration**. You can specify a preferred starting address. CLICD reserves a contiguous block in request order before queuing the containers. If any addresses are occupied, it looks for the next complete block and reports the conflicts it encountered.
+
+This feature uses dnsmasq reservations on `lxcbr0`. The CLICD installer configures the reservation file. If containers are running during an upgrade, restart `lxc-net` during a maintenance window to load the configuration. On hosts with custom DHCP, add `dhcp-hostsfile=/etc/dnsmasq.d-available/clicd-lxc.hosts` to the bridge's dnsmasq configuration and restart that DHCP service.
+
 ## IPv6
 
 IPv6 assignment requires the host to have a routable IPv6 prefix, plus correct routing, neighbor discovery, or proxy configuration.

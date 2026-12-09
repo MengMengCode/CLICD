@@ -212,6 +212,7 @@ func cancelPendingTaskForDelete(task *Task) {
 			name = task.ContainerName
 		}
 		lxc.ReleaseQueuedCreateNATPorts(name)
+		lxc.ReleaseUnusedNATIPv4(task.Config.FixedNATIPv4, task.Config.FixedNATMAC)
 	}
 }
 
@@ -296,10 +297,11 @@ func (q *TaskQueue) EnqueueBatchWithAudit(taskType TaskType, ids []int, template
 }
 
 func (q *TaskQueue) EnqueueBatchCreate(configs []lxc.ContainerConfig) []string {
-	return q.EnqueueBatchCreateWithAudit(configs, "admin", "", "")
+	ids, _ := q.EnqueueBatchCreateWithAudit(configs, "admin", "", "")
+	return ids
 }
 
-func (q *TaskQueue) EnqueueBatchCreateWithAudit(configs []lxc.ContainerConfig, user string, ip string, userAgent string) []string {
+func (q *TaskQueue) EnqueueBatchCreateWithAudit(configs []lxc.ContainerConfig, user string, ip string, userAgent string) ([]string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.enqueueBatchCreateList(configs, user, ip, userAgent)
@@ -325,9 +327,12 @@ func (q *TaskQueue) ActiveCreateNames() map[string]bool {
 	return names
 }
 
-func (q *TaskQueue) enqueueBatchCreateList(configs []lxc.ContainerConfig, user string, ip string, userAgent string) []string {
+func (q *TaskQueue) enqueueBatchCreateList(configs []lxc.ContainerConfig, user string, ip string, userAgent string) ([]string, error) {
 	var result []string
+	queueLen := len(q.createQueue)
+	reserved := false
 	for _, cfg := range configs {
+		reserved = reserved || cfg.FixedNATIPv4 != ""
 		cfgCopy := cfg
 		cfgCopy.NormalizeResourceAliases()
 		id := q.allocateTaskID()
@@ -348,8 +353,20 @@ func (q *TaskQueue) enqueueBatchCreateList(configs []lxc.ContainerConfig, user s
 		q.enqueueTask(task)
 		result = append(result, task.ID)
 	}
-	q.persistTasks()
-	return result
+	if !reserved {
+		q.persistTasks()
+		return result, nil
+	}
+	// Acknowledged addresses must survive a restart. Dispatchers are still
+	// waiting for q.mu, so an undurable batch can be withdrawn safely.
+	if err := q.persistTaskHistoryOnly(); err != nil {
+		q.createQueue = q.createQueue[:queueLen]
+		for _, id := range result {
+			delete(q.tasks, id)
+		}
+		return nil, err
+	}
+	return result, nil
 }
 
 func (q *TaskQueue) enqueueSingle(containerID int, containerName string, taskType TaskType, templateID string) string {
@@ -568,6 +585,12 @@ func (q *TaskQueue) runCreateTask(task *Task) {
 	}
 	task.Config.NormalizeResourceAliases()
 	cfg := task.Config
+	reservationOwnedByContainer := false
+	defer func() {
+		if !reservationOwnedByContainer {
+			lxc.ReleaseUnusedNATIPv4(cfg.FixedNATIPv4, cfg.FixedNATMAC)
+		}
+	}()
 	ctx := task.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -604,7 +627,14 @@ func (q *TaskQueue) runCreateTask(task *Task) {
 		}
 	} else {
 		lxc.ReleaseQueuedCreateNATPorts(cfg.Name)
+		if cfg.FixedNATIPv4 != "" && (c.FixedNATIPv4 != cfg.FixedNATIPv4 || c.MACAddress != cfg.FixedNATMAC) {
+			q.finishTask(task, "failed", fmt.Errorf("restored container %s does not match its queued IPv4 reservation", cfg.Name))
+			return
+		}
 	}
+	// Once a container owns the lease, its destroy operation handles release.
+	// A resumed task keeps that ownership even if initializing it fails.
+	reservationOwnedByContainer = cfg.FixedNATIPv4 != "" && c.FixedNATIPv4 == cfg.FixedNATIPv4 && c.MACAddress == cfg.FixedNATMAC
 
 	// FindContainer returns a slice-backed pointer. Another container's removal
 	// can shift that slice while startup waits, so never retain it for cleanup.
@@ -870,7 +900,10 @@ func HandleBatchCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Containers []lxc.ContainerConfig `json:"containers"`
+		Containers     []lxc.ContainerConfig `json:"containers"`
+		ContiguousIPv4 *struct {
+			Start string `json:"start,omitempty"`
+		} `json:"contiguous_ipv4,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, APIResponse{Success: false, Message: "Invalid request body"})
@@ -887,6 +920,10 @@ func HandleBatchCreate(w http.ResponseWriter, r *http.Request) {
 	for i := range req.Containers {
 		name := strings.TrimSpace(req.Containers[i].Name)
 		req.Containers[i].Name = name
+		if req.Containers[i].FixedNATIPv4 != "" || req.Containers[i].FixedNATMAC != "" {
+			jsonResponse(w, http.StatusBadRequest, APIResponse{Success: false, Message: "Use contiguous_ipv4 to reserve private IPv4 addresses"})
+			return
+		}
 		if !config.IsValidContainerNameSyntax(name) {
 			jsonResponse(w, http.StatusBadRequest, APIResponse{Success: false, Message: "Invalid container name: " + name})
 			return
@@ -1016,8 +1053,27 @@ func HandleBatchCreate(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusConflict, APIResponse{Success: false, Message: err.Error()})
 		return
 	}
-	ids := globalQueue.EnqueueBatchCreateWithAudit(planned, requestActor(r), clientIP(r), r.UserAgent())
-	jsonResponse(w, http.StatusAccepted, APIResponse{Success: true, Data: ids})
+	var ipv4Plan *lxc.BatchNATIPv4Plan
+	if req.ContiguousIPv4 != nil {
+		ipv4Plan, err = lxc.ReserveBatchNATIPv4(planned, req.ContiguousIPv4.Start)
+		if err != nil {
+			for _, cfg := range planned {
+				lxc.ReleaseQueuedCreateNATPorts(cfg.Name)
+			}
+			jsonResponse(w, http.StatusConflict, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+	}
+	ids, err := globalQueue.EnqueueBatchCreateWithAudit(planned, requestActor(r), clientIP(r), r.UserAgent())
+	if err != nil {
+		for _, cfg := range planned {
+			lxc.ReleaseQueuedCreateNATPorts(cfg.Name)
+			lxc.ReleaseUnusedNATIPv4(cfg.FixedNATIPv4, cfg.FixedNATMAC)
+		}
+		jsonResponse(w, http.StatusInternalServerError, APIResponse{Success: false, Message: "Unable to persist the batch creation tasks"})
+		return
+	}
+	jsonResponse(w, http.StatusAccepted, APIResponse{Success: true, Data: ids, IPv4Plan: ipv4Plan})
 }
 
 // HandleBatchAction handles batch container actions
@@ -1202,6 +1258,9 @@ func HandleTaskDelete(w http.ResponseWriter, r *http.Request) {
 	globalQueue.mu.Unlock()
 	if task != nil && task.Type == TaskCreate {
 		lxc.ReleaseQueuedCreateNATPorts(task.Config.Name)
+		if task.Status == "pending" {
+			lxc.ReleaseUnusedNATIPv4(task.Config.FixedNATIPv4, task.Config.FixedNATMAC)
+		}
 	}
 	jsonResponse(w, http.StatusOK, APIResponse{Success: true, Message: "Task deleted"})
 }
