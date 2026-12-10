@@ -32,7 +32,13 @@ If the host has no public IPv6 or the upstream network is not routing the prefix
 
 ### KVM public IPv6 egress
 
-KVM guests continue to use the host's IPv6 for egress by default. If the upstream routes and permits the guest's assigned public IPv6 address, set `CLICD_KVM_IPV6_NAT66=0` in the `clicd` service environment to preserve the guest's source address. On systemd, put `Environment=CLICD_KVM_IPV6_NAT66=0` in the `[Service]` section of a drop-in, then run `sudo systemctl daemon-reload` before `sudo systemctl restart clicd` so systemd loads the new setting. This applies to the host's KVM guests, not to IPv4 or LXC NAT. Leave the setting unset or use `1` to keep the previous behavior.
+KVM guests continue to use the host's IPv6 for egress by default. If the upstream routes and permits the guest's assigned public IPv6 address, set `CLICD_KVM_IPV6_NAT66=0` in the `clicd` service environment to preserve the guest's source address. This applies to the host's KVM guests, not to IPv4 or LXC NAT. Leave the setting unset or use `1` to keep the previous behavior.
+
+On systemd:
+
+1. Put `Environment=CLICD_KVM_IPV6_NAT66=0` in the `[Service]` section of a drop-in.
+2. If `/etc/clicd/network.env` exists, check it for a conflicting `CLICD_KVM_IPV6_NAT66` assignment. The service reads this file via `EnvironmentFile=`, whose values take precedence over `Environment=` in the drop-in. Remove only the conflicting assignment, leaving the other settings unchanged.
+3. Run `sudo systemctl daemon-reload`, then `sudo systemctl restart clicd`.
 
 When switching an existing host to routed egress, inspect `ip6tables -t nat -S POSTROUTING` after restarting. CLICD does not remove existing untagged `MASQUERADE` rules in routed mode because they may belong to the administrator. Remove only confirmed obsolete rules for the guests switching to routed egress and update any persistent firewall configuration that restores them. Verify with a new IPv6 connection, since existing connections may retain their old translation.
 
