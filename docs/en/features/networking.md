@@ -36,6 +36,8 @@ KVM guests continue to use the host's IPv6 for egress by default. If the upstrea
 
 When switching an existing host to routed egress, inspect `ip6tables -t nat -S POSTROUTING` after restarting. CLICD does not remove existing untagged `MASQUERADE` rules in routed mode because they may belong to the administrator. Remove only confirmed obsolete rules for the guests switching to routed egress and update any persistent firewall configuration that restores them. Verify with a new IPv6 connection, since existing connections may retain their old translation.
 
+Leading and trailing whitespace in the setting is ignored. A non-empty invalid value triggers a one-time warning in the CLICD log and leaves NAT66 enabled.
+
 ## Public IPv4
 
 Public IPv4 assignment selects from public IPv4 addresses detected on the host, or from `public_ipv4s` specified through the API. Creation fields include:

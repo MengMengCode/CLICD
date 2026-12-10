@@ -1,14 +1,42 @@
 package kvm
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"clicd/internal/config"
 )
+
+func TestKVMIPv6NAT66InvalidSettingWarnsOnce(t *testing.T) {
+	kvmIPv6NAT66Warning = sync.Once{}
+	t.Cleanup(func() { kvmIPv6NAT66Warning = sync.Once{} })
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	t.Setenv("CLICD_KVM_IPV6_NAT66", " \t ")
+	if !kvmIPv6NAT66Enabled() || output.Len() != 0 {
+		t.Fatalf("blank setting should silently keep NAT66, log: %q", output.String())
+	}
+	const invalid = "off\nunexpected log line"
+	t.Setenv("CLICD_KVM_IPV6_NAT66", invalid)
+	for i := 0; i < 2; i++ {
+		if !kvmIPv6NAT66Enabled() {
+			t.Fatal("invalid setting should keep NAT66 enabled")
+		}
+	}
+	message := output.String()
+	if strings.Count(message, "CLICD_KVM_IPV6_NAT66") != 1 || !strings.Contains(message, "NAT66 remains enabled") || strings.Contains(message, "unexpected log line") {
+		t.Fatalf("expected one warning with fallback, without the raw invalid value; got %q", message)
+	}
+}
 
 func TestKVMIPv6RuntimeEgress(t *testing.T) {
 	for _, tc := range []struct {
@@ -24,6 +52,7 @@ func TestKVMIPv6RuntimeEgress(t *testing.T) {
 		{name: "explicit NAT keeps shared egress", nat66: "1", wantRules: 1},
 		{name: "default NAT keeps an existing rule without duplicating it", legacy: 1, wantRules: 1},
 		{name: "explicit routing does not install NAT", nat66: "0", noNATCalls: true},
+		{name: "whitespace around 0 still enables routing", nat66: " 	0 ", noNATCalls: true},
 		{name: "explicit routing leaves preexisting NAT rules untouched", nat66: "0", legacy: 2, wantRules: 2, noNATCalls: true},
 		{name: "explicit routing teardown leaves preexisting NAT rules untouched", nat66: "0", legacy: 2, wantRules: 2, noNATCalls: true, teardown: true},
 		{name: "default NAT teardown still removes matching rules", legacy: 2, teardown: true},
