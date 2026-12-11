@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"math"
 	"math/big"
 	"net"
@@ -94,6 +95,7 @@ var (
 	windowsMetricsCache = map[string]windowsGuestMetricsSnapshot{}
 	ipv6WarnMu          sync.Mutex
 	lastIPv6GuestWarn   = map[int]time.Time{}
+	kvmIPv6NAT66Warning sync.Once
 )
 
 func BaseDir() string {
@@ -3954,12 +3956,14 @@ func (m *Manager) applyIPv6Runtime(c *config.Container) error {
 			}
 		}
 	}
-	for _, assignment := range c.IPv6Addresses {
-		uplink := assignment.Interface
-		if uplink == "" {
-			uplink = c.IPv6Interface
+	if kvmIPv6NAT66Enabled() {
+		for _, assignment := range c.IPv6Addresses {
+			uplink := assignment.Interface
+			if uplink == "" {
+				uplink = c.IPv6Interface
+			}
+			ensureKVMIPv6NAT66(assignment.Address, uplink)
 		}
-		ensureKVMIPv6NAT66(assignment.Address, uplink)
 	}
 	if c.Status == "running" {
 		if err := lxc.ApplyFirewallRules(c.ID); err != nil {
@@ -4072,6 +4076,22 @@ func ensureKVMIPv6DenyRule(bridge string, mac string) {
 	insertIP6Rule(rule)
 }
 
+// Keep the old behavior unless routed egress was explicitly selected.
+func kvmIPv6NAT66Enabled() bool {
+	value := strings.TrimSpace(os.Getenv("CLICD_KVM_IPV6_NAT66"))
+	if value == "" {
+		return true
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		kvmIPv6NAT66Warning.Do(func() {
+			log.Print("Warning: invalid CLICD_KVM_IPV6_NAT66; use 0 for routed egress or 1 for NAT66. NAT66 remains enabled.")
+		})
+		return true
+	}
+	return enabled
+}
+
 func ensureKVMIPv6NAT66(ipv6 string, uplink string) {
 	if ipv6 == "" || uplink == "" {
 		return
@@ -4094,12 +4114,16 @@ func removeKVMIPv6Runtime(c *config.Container) {
 		return
 	}
 	c.NormalizeNetworkAssignments()
+	nat66 := kvmIPv6NAT66Enabled()
 	for _, assignment := range c.IPv6Addresses {
 		uplink := assignment.Interface
 		if uplink == "" {
 			uplink = c.IPv6Interface
 		}
-		removeKVMIPv6NAT66(assignment.Address, uplink)
+		// Untagged legacy rules are indistinguishable from administrator rules.
+		if nat66 {
+			removeKVMIPv6NAT66(assignment.Address, uplink)
+		}
 		removeKVMIPv6ForwardRules(assignment.Address, bridge)
 		removeKVMIPv6AntiSpoofRules(assignment.Address, bridge, c.MACAddress)
 		if uplink != "" {
