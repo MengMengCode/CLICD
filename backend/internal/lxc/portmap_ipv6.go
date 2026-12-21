@@ -158,9 +158,14 @@ func validateIPv6MappingInventory(candidate *config.Container) error {
 	return nil
 }
 
+func createEligibleForIPv6NAT(cfg ContainerConfig) bool {
+	return config.NormalizeVirtualization(cfg.Virtualization) == config.VirtualizationLXC &&
+		!cfg.WantsLANIPv4() && !cfg.wantsPublicIPv6()
+}
+
 func createUsesIPv6PortSynchronization(cfg ContainerConfig) bool {
 	return config.AppConfig != nil && config.AppConfig.IPv6NAT.Enabled &&
-		config.NormalizeVirtualization(cfg.Virtualization) != config.VirtualizationKVM && !cfg.WantsLANIPv4() &&
+		createEligibleForIPv6NAT(cfg) &&
 		(cfg.IPv6NATSyncIPv4 == nil || *cfg.IPv6NATSyncIPv4)
 }
 

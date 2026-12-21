@@ -72,6 +72,114 @@ func TestIPv6NATUsesHost128WithoutAllocatingFromIt(t *testing.T) {
 	}
 }
 
+func TestSharedIPv6DefaultOnlyWithoutDedicatedAddress(t *testing.T) {
+	m, _ := setupIPv6NATTest(t)
+	addNAT6Fixture(t, m, config.Container{ID: 1})
+	addNAT6Fixture(t, m, config.Container{ID: 2, IPv6: "3fff:83::2", IPv6Interface: "uplink0"})
+	addNAT6Fixture(t, m, config.Container{ID: 3, IPv6Addresses: []config.IPv6Assignment{{Address: "3fff:83::3"}}})
+	settings := currentIPv6NATSettings()
+	settings.Enabled = true
+	if _, err := m.ConfigureIPv6NAT(settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id   int
+		want string
+	}{{1, "fd42:636c:6963::1001"}, {2, ""}, {3, ""}} {
+		c := config.FindContainer(tc.id)
+		if c.IPv6NATAddress != tc.want {
+			t.Fatalf("enabling NAT6 assigned guest %d %q, want %q", tc.id, c.IPv6NATAddress, tc.want)
+		}
+		if err := prepareIPv6NATAddress(c); err != nil || c.IPv6NATAddress != tc.want {
+			t.Fatalf("start changed address for guest %d: %q, %v", tc.id, c.IPv6NATAddress, err)
+		}
+	}
+	// Adding a dedicated address later must not break existing ULA forwards.
+	mixed := config.FindContainer(1)
+	mixed.IPv6 = "3fff:83::1"
+	guest, _, _, active := NAT6Endpoint(mixed)
+	if !active || guest != "fd42:636c:6963::1001" {
+		t.Fatalf("mixed guest lost its shared endpoint: %q", guest)
+	}
+}
+
+func TestRestoreSharedIPv6AfterClearingPublic(t *testing.T) {
+	for _, scenario := range []string{"success", "disabled", "port conflict", "save failed", "network failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, calls := setupIPv6NATTest(t)
+			config.AppConfig.IPv6NAT.Enabled = scenario != "disabled"
+			c := config.Container{ID: 1, Name: "public", IPv6: "3fff:83::1", IPv6Interface: "uplink0",
+				PortMappings: []config.PortMapping{{HostPort: 31080, ContainerPort: 80, Protocol: "tcp"}}}
+			c.NormalizeNetworkAssignments()
+			addNAT6Fixture(t, m, c)
+			if scenario == "port conflict" {
+				addNAT6Fixture(t, m, config.Container{ID: 2, Name: "shared", IPv6NATAddress: "fd42:636c:6963::1002", PortMappings: c.PortMappings})
+			}
+			if scenario == "save failed" {
+				saveIPv6NATConfig = func() error { return errors.New("save failed") }
+			}
+			if scenario == "network failed" {
+				applyIPv6NATPorts = func(*Manager, int) error { return errors.New("apply failed") }
+			}
+			live := config.FindContainer(1)
+			file := filepath.Join(m.LxcPath, c.LxcName(), "config")
+			before, _ := os.ReadFile(file)
+			restored, err := m.restoreSharedIPv6(live)
+			after, _ := os.ReadFile(file)
+			if scenario == "success" {
+				if err != nil || !restored || live.IPv6 != "" || len(live.IPv6Addresses) != 0 ||
+					live.IPv6NATAddress != "fd42:636c:6963::1001" || !strings.Contains(string(after), live.IPv6NATAddress+"/128") {
+					t.Fatalf("failed to restore shared address: %v, config %s", err, after)
+				}
+				return
+			}
+			if restored || (err == nil) != (scenario == "disabled") || live.IPv6NATAddress != "" ||
+				live.IPv6 != c.IPv6 || len(live.IPv6Addresses) != 1 || string(before) != string(after) {
+				t.Fatalf("public address did not survive %s: restored=%v, error=%v", scenario, restored, err)
+			}
+			if scenario == "port conflict" && len(*calls) > 0 {
+				t.Fatal("changed networking before port validation")
+			}
+		})
+	}
+}
+
+func TestPublicIPv6CleansOnlyMatchingLegacyRulesOnRestart(t *testing.T) {
+	setupIPv6PortMappingTest(t, false)
+	clean, ports, command := restorePortMappingOrphans, restoreContainerPortMappings, runIPv6NATCommand
+	t.Cleanup(func() {
+		restorePortMappingOrphans, restoreContainerPortMappings, runIPv6NATCommand = clean, ports, command
+	})
+	restorePortMappingOrphans = func(*Manager) {}
+	restoreContainerPortMappings = func(*Manager, int) error { return nil }
+	config.AppConfig.Containers = []config.Container{
+		{ID: 1, Status: "running", IP: "10.0.0.1", IPv6: "3fff:83::1", IPv6Interface: "wan0"},
+		{ID: 2, Status: "running", IP: "10.0.0.2", IPv6: "3fff:83::2", IPv6Interface: "wan0", Virtualization: config.VirtualizationKVM},
+		{ID: 3, Status: "running", IP: "10.0.0.3", IPv6Addresses: []config.IPv6Assignment{{Address: "3fff:83::3", Interface: "wan1"}}},
+	}
+	rules := map[string]int{
+		"ip6tables -w 5 -t nat -D POSTROUTING -s 3fff:83::1/128 -o wan0 -j MASQUERADE": 2,
+		"ip6tables -w 5 -t nat -D POSTROUTING -s 3fff:83::3/128 -o wan1 -j MASQUERADE": 1,
+	}
+	runIPv6NATCommand = func(name string, args ...string) ([]byte, error) {
+		key := name + " " + strings.Join(args, " ")
+		if _, ok := rules[key]; !ok {
+			t.Fatalf("unexpected operation: %s", key)
+		}
+		if rules[key] == 0 {
+			return nil, errors.New("Bad rule (does a matching rule exist in that chain?)")
+		}
+		rules[key]--
+		return nil, nil
+	}
+	EnsureAllRunningPortMappings()
+	for rule, count := range rules {
+		if count != 0 {
+			t.Fatalf("legacy rule still active: %s", rule)
+		}
+	}
+}
+
 func TestIPv6NATRejectsOverlappingHostNetworks(t *testing.T) {
 	_, _ = setupIPv6NATTest(t)
 	previous := runIPv6NATCommand

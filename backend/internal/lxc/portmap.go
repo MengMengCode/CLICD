@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,6 +115,18 @@ func EnsureAllRunningPortMappings() {
 	containers := append([]config.Container(nil), config.AppConfig.Containers...)
 	for i := range containers {
 		c := &containers[i]
+		// Guests with a ULA go through ApplyIPv6 below. Public-only guests
+		// also need the old fallback removed when upgrading a running host.
+		if c.Status == "running" && !c.IsKVM() && c.IPv6NATAddress == "" && hasLXCIPv6(c) {
+			c.NormalizeNetworkAssignments()
+			for _, assignment := range c.IPv6Addresses {
+				uplink := assignment.Interface
+				if uplink == "" {
+					uplink = c.IPv6Interface
+				}
+				removeIPv6NAT66(assignment.Address, uplink)
+			}
+		}
 		if c.Status != "running" || (strings.TrimSpace(c.IP) == "" && c.IPv6NATAddress == "") {
 			if err := m.CleanPortMappings(c.ID); err != nil {
 				fmt.Printf("Warning: failed to clean inactive port mappings for %s: %v\n", c.Name, err)
@@ -678,10 +691,14 @@ func SetupCreatePortMappings(c *config.Container, cfg ContainerConfig) ([]config
 	return c.PortMappings, nil
 }
 
+func needsCreateNATReservation(cfg ContainerConfig) bool {
+	return cfg.WantsNAT() || createEligibleForIPv6NAT(cfg)
+}
+
 // ReserveCreateNATPorts keeps concurrent create tasks from selecting each
 // other's custom or management ports before their containers are persisted.
 func ReserveCreateNATPorts(cfg ContainerConfig) (int, func(), error) {
-	if !cfg.WantsNAT() && (config.NormalizeVirtualization(cfg.Virtualization) == config.VirtualizationKVM || cfg.WantsLANIPv4()) {
+	if !needsCreateNATReservation(cfg) {
 		return 0, func() {}, nil
 	}
 	if IPv6NATConfigurationInProgress() {
@@ -738,6 +755,10 @@ func ReserveCreateNATPorts(cfg ContainerConfig) (int, func(), error) {
 // ReserveBatchCreateNATPorts resolves every automatic NAT port and reserves
 // the complete batch before any create task is enqueued.
 func ReserveBatchCreateNATPorts(configs []ContainerConfig) ([]ContainerConfig, error) {
+	planned := append([]ContainerConfig(nil), configs...)
+	if !slices.ContainsFunc(configs, needsCreateNATReservation) {
+		return planned, nil
+	}
 	if IPv6NATConfigurationInProgress() {
 		return nil, fmt.Errorf("IPv6 NAT configuration is changing; retry container creation")
 	}
@@ -746,7 +767,6 @@ func ReserveBatchCreateNATPorts(configs []ContainerConfig) ([]ContainerConfig, e
 	createNATReservationMu.Lock()
 	defer createNATReservationMu.Unlock()
 
-	planned := append([]ContainerConfig(nil), configs...)
 	addedOwners := make([]string, 0, len(planned))
 	rollback := func() {
 		for _, owner := range addedOwners {
@@ -759,7 +779,7 @@ func ReserveBatchCreateNATPorts(configs []ContainerConfig) ([]ContainerConfig, e
 		cfg := &planned[i]
 		cfg.NATPortMappings = append([]config.PortMapping(nil), cfg.NATPortMappings...)
 		if !cfg.WantsNAT() {
-			if config.NormalizeVirtualization(cfg.Virtualization) != config.VirtualizationKVM && !cfg.WantsLANIPv4() {
+			if createEligibleForIPv6NAT(*cfg) {
 				owner := createNATReservationOwner(cfg.Name)
 				if owner == "" {
 					rollback()

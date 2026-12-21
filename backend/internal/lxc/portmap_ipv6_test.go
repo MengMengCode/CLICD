@@ -218,6 +218,99 @@ func TestIPv6PortCleanupOwnsOnlyItsContainerAndPortRules(t *testing.T) {
 	}
 }
 
+func TestPublicIPv6CreationReservesOnlyIPv4Ports(t *testing.T) {
+	setupIPv6PortMappingTest(t, false)
+	syncOff, syncOn := false, true
+	config.AppConfig.Containers = []config.Container{{
+		ID: 1, Name: "nat6", IPv6NATAddress: "fd00::2", IPv6NATSyncIPv4: &syncOff, IPv6PortMappingLimit: 2,
+		IPv6PortMappings: []config.PortMapping{
+			{HostPort: 30022, ContainerPort: 22, Protocol: "tcp"},
+			{HostPort: 20000, ContainerPort: 80, Protocol: "tcp"},
+		},
+	}}
+	if _, release, err := ReserveCreateNATPorts(ContainerConfig{Name: "shared", ManagementPort: 30022}); err == nil {
+		release()
+		t.Fatal("ordinary NAT6 synchronization ignored an existing IPv6 mapping")
+	}
+	for _, cfg := range []ContainerConfig{
+		{Name: "public-auto", AssignIPv6: true},
+		{Name: "public-explicit", IPv6Addresses: []string{"2001:db8::1"}},
+	} {
+		t.Run(cfg.Name, func(t *testing.T) {
+			cfg.ManagementPort = 30022
+			cfg.IPv6NATSyncIPv4 = &syncOn
+			cfg.IPv6PortMappingCount = 65
+			if err := cfg.NormalizeCreateNATMappings(); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.IPv6PortMappingCount != 0 || cfg.IPv6NATSyncIPv4 != nil || cfg.PortMappingCount != 2 {
+				t.Fatal("public IPv6 retained NAT6 options or changed the IPv4 quota")
+			}
+			planned, err := ReserveBatchCreateNATPorts([]ContainerConfig{cfg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ReleaseQueuedCreateNATPorts(cfg.Name)
+			if len(planned[0].NATPortMappings) != 1 || planned[0].NATPortMappings[0].HostPort != 20000 {
+				t.Fatalf("automatic IPv4 mapping skipped a free port: %+v", planned[0].NATPortMappings)
+			}
+			if err := validateIPv6MappingInventory(&config.AppConfig.Containers[0]); err != nil {
+				t.Fatalf("queued public guest reserved IPv6 ports: %v", err)
+			}
+			port, release, err := ReserveCreateNATPorts(planned[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if port != cfg.ManagementPort {
+				t.Fatalf("reserved IPv4 management port %d, want %d", port, cfg.ManagementPort)
+			}
+			if err := validateIPv6MappingInventory(&config.AppConfig.Containers[0]); err != nil {
+				t.Fatalf("active public guest reserved IPv6 ports: %v", err)
+			}
+			if _, releaseOther, err := ReserveCreateNATPorts(ContainerConfig{Name: "other", AssignIPv6: true, ManagementPort: port}); err == nil {
+				releaseOther()
+				t.Fatal("IPv4 management port was not protected against another creation")
+			}
+		})
+	}
+}
+
+func TestPublicIPv6OnlyCreationSkipsNAT6Coordination(t *testing.T) {
+	setupIPv6PortMappingTest(t, false)
+	off := false
+	public := ContainerConfig{Name: "public-only", AssignNAT: &off, AssignIPv6: true}
+	shared := ContainerConfig{Name: "nat6-only", AssignNAT: &off}
+	if _, err := ReserveBatchCreateNATPorts([]ContainerConfig{public, shared}); err != nil {
+		t.Fatal(err)
+	}
+	defer ReleaseQueuedCreateNATPorts(public.Name)
+	defer ReleaseQueuedCreateNATPorts(shared.Name)
+	if _, ok := queuedCreateNATReservations[public.Name]; ok {
+		t.Fatal("public-only guest reserved a NAT6 slot in a mixed batch")
+	}
+	if _, ok := queuedCreateNATReservations[shared.Name]; !ok {
+		t.Fatal("NAT6-only guest lost its reservation")
+	}
+	ReleaseQueuedCreateNATPorts(shared.Name)
+	finish, err := BeginIPv6NATConfiguration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if _, err := ReserveBatchCreateNATPorts([]ContainerConfig{public}); err != nil {
+		t.Fatal(err)
+	}
+	port, release, err := ReserveCreateNATPorts(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if port != 0 || len(createNATReservations) != 0 {
+		t.Fatal("public-only guest created an active NAT reservation")
+	}
+}
+
 func TestIPv6ConfigurationWaitsForNAT6OnlyCreation(t *testing.T) {
 	setupIPv6PortMappingTest(t, false)
 	oldActive, oldQueued := createNATReservations, queuedCreateNATReservations

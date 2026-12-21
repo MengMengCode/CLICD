@@ -152,7 +152,7 @@ export default function ContainerDetail() {
   const navigate = useNavigate()
   const dialog = useDialog()
   const { isSubUser } = useAuth()
-  const { t } = useLanguage()
+  const { language, t } = useLanguage()
   const [container, setContainer] = useState<Container | null>(null)
   const [manualInstall, setManualInstall] = useState<boolean | null>(null)
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null)
@@ -723,13 +723,12 @@ export default function ContainerDetail() {
 
   const openIPAssign = () => {
     const currentIPv4 = (container?.public_ipv4s || []).map((item) => item.address).filter(Boolean)
-    const currentIPv6 = (container?.ipv6_addresses || []).map((item) => item.address).filter(Boolean)
     setIPv4Selected(currentIPv4)
     setIPv4AssignMode(currentIPv4.length > 0 ? 'custom' : 'clear')
     setIPv4AssignCount(Math.max(1, currentIPv4.length || 1))
-    setIPv6DraftText(currentIPv6.join('\n'))
-    setIPv6AssignMode(currentIPv6.length > 0 ? 'custom' : 'clear')
-    setIPv6AssignCount(Math.max(1, currentIPv6.length || 1))
+    setIPv6DraftText(ipv6List.join('\n'))
+    setIPv6AssignMode(ipv6List.length > 0 ? 'custom' : 'clear')
+    setIPv6AssignCount(Math.max(1, ipv6List.length))
     setShowIPAssign(true)
   }
 
@@ -1004,6 +1003,7 @@ export default function ContainerDetail() {
   const hasIndependentIPv4 = assignedIPv4List.length > 0
   const hasDataDisks = (container.data_disks?.length || 0) > 0
   const hasIndependentIPv6 = ipv6List.length > 0
+  const publicIPv6Label = language === 'en' ? 'Dedicated public IPv6' : '独立公网 IPv6'
   const defaultConnPort = isWindows ? 3389 : 22
   const snapshotStoragePools = (storageInfo?.pools || []).filter((pool) =>
     pool.enabled !== false && pool.available !== false && (pool.content_types || []).includes('snapshots')
@@ -1366,12 +1366,12 @@ export default function ContainerDetail() {
               </Button>
             )}
           </PlainRow>
-          <PlainRow label="IPv6" value={ipv6List.length ? ipv6List.join(', ') : '-'} mono copyValue={ipv6List[0]} onCopy={copyText}>
+          <PlainRow label={isKVM ? 'IPv6' : publicIPv6Label} value={ipv6List.length ? ipv6List.join(', ') : '-'} mono copyValue={ipv6List[0]} onCopy={copyText}>
             {!isSubUser && (
               <>
                 {ipv6List.length === 0 && (
                   <Button variant="outline" onClick={handleAssignIPv6} disabled={actionLoading === 'ipv6'} className="h-auto ml-1 px-1.5 py-0.5 text-[10px]">
-                    Assign
+                    {t('分配 IPv6')}
                   </Button>
                 )}
                 <Button variant="ghost" onClick={openIPAssign} className="h-auto ml-1 p-0.5" title="修改公网 IP 分配">
@@ -1380,7 +1380,7 @@ export default function ContainerDetail() {
               </>
             )}
           </PlainRow>
-          {hasIPv6NAT && <PlainRow label="IPv6 NAT（ULA）" value={ipv6NATAddress} mono copyValue={ipv6NATAddress} onCopy={copyText} />}
+          {hasIPv6NAT && <PlainRow label={language === 'en' ? 'Shared IPv6 (NAT6)' : '共享 IPv6（NAT6）'} value={ipv6NATAddress} mono copyValue={ipv6NATAddress} onCopy={copyText} />}
           <PlainRow label="CPU 累计时间" value={formatCPU(usage?.cpu_usage_usec || 0)} />
           <PlainRow label="创建时间" value={container.created_at} />
           <PlainRow label="到期时间" value={formatExpiration(container.expires_at)}>
@@ -2118,7 +2118,15 @@ export default function ContainerDetail() {
 
             <div className="space-y-3">
               <div>
-                <h3 className="text-sm font-medium text-foreground">独立 IPv6</h3>
+                <h3 className="text-sm font-medium text-foreground">{isKVM ? '独立 IPv6' : publicIPv6Label}</h3>
+                {!isKVM && (
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {ipv6AssignMode === 'clear' && hasIndependentIPv6 && !hasIPv6NAT && !container.lan_ipv4_mode
+                      ? (language === 'en' ? 'Removing the public address restores shared IPv6 if NAT6 is enabled on the host.' : '移除公网地址后，若宿主机启用了 NAT6，容器将恢复使用共享 IPv6。')
+                      : (language === 'en' ? 'A dedicated public IPv6 address handles both inbound and outbound traffic.' : '独立公网 IPv6 地址同时用于入站和出站。')}
+                    {hasIPv6NAT && (language === 'en' ? ' The existing private NAT6 address is retained.' : '已有的 NAT6 内网地址会保留。')}
+                  </p>
+                )}
                 <p className="mt-1 text-xs text-muted-foreground">自定义地址必须落在路由管理配置的 IPv6 前缀内。</p>
               </div>
               <Segmented value={ipv6AssignMode} onChange={setIPv6AssignMode} />

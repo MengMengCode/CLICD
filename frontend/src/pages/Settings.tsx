@@ -31,11 +31,13 @@ import {
 import { useDialog } from '../components/Dialog'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
+import IPv6NATSettingsPanel from '../components/IPv6NATSettingsPanel'
 
-type SettingsSection = 'tasks' | 'account' | 'access' | 'webssh' | 'ssl' | 'logs'
+type SettingsSection = 'tasks' | 'nat6' | 'account' | 'access' | 'webssh' | 'ssl' | 'logs'
 
 const settingsSections = [
   { id: 'tasks', label: '任务队列', icon: ListTodo },
+  { id: 'nat6', label: 'IPv6 NAT', icon: Globe },
   { id: 'account', label: '账号设置', icon: UserCog },
   { id: 'access', label: '访问来源', icon: Shield },
   { id: 'webssh', label: 'WebSSH 访问', icon: Terminal },
@@ -350,6 +352,8 @@ export default function Settings() {
               onSave={handleSaveTaskQueue}
             />
           )}
+
+          {activeSection === 'nat6' && <IPv6NATSettingsPanel />}
 
           {activeSection === 'account' && (
             <Card className="p-5">

@@ -34,6 +34,21 @@ POST /api/v1/containers/{id}/ipv6
 
 If the host has no public IPv6 or the upstream network is not routing the prefix correctly, assigned addresses will not be reachable from the public internet.
 
+### Choosing IPv6 addresses for LXC
+
+IPv6 NAT is off by default. Administrators can enable it under **Settings → IPv6 NAT** or **Routing → LXC IPv6 NAT**. When creating one or more LXC containers, choose whether to assign a dedicated public IPv6 address in **Network configuration**. No YAML changes or environment variables are required.
+
+| Selection at creation | Network behavior |
+| --- | --- |
+| Leave dedicated public IPv6 unchecked (default) | If IPv6 NAT is enabled and available, a container on the standard `lxcbr0` bridge gets a private IPv6 address (ULA). It shares the host's public IPv6 address for outbound connections and uses port mappings for inbound services. |
+| Select dedicated public IPv6 | The host needs a public prefix with available addresses. Choose **Auto assign** or **Specify addresses**. Inbound and outbound connections use the container's public address directly. A failed connectivity check does not trigger NAT66 fallback. |
+
+Direct connectivity requires the upstream network to route the prefix and allow the assigned source addresses. A host with only a single public `/128` can share that address through IPv6 NAT.
+
+For existing containers with both a ULA and a public IPv6 address, CLICD keeps the ULA and its port mappings. Removing the last public IPv6 address restores IPv6 NAT if it is still enabled and available on the host.
+
+After an upgrade, CLICD removes exact matches for its legacy `MASQUERADE` rule with the container's public IPv6 `/128` as the source and the corresponding uplink as the output interface. Other rules are preserved. Use a new IPv6 connection to verify the source address.
+
 ### KVM public IPv6 egress
 
 KVM guests continue to use the host's IPv6 for egress by default. If the upstream routes and permits the guest's assigned public IPv6 address, set `CLICD_KVM_IPV6_NAT66=0` in the `clicd` service environment to preserve the guest's source address. This applies to the host's KVM guests, not to IPv4 or LXC NAT. Leave the setting unset or use `1` to keep the previous behavior.
@@ -58,9 +73,9 @@ Public IPv4 assignment selects from public IPv4 addresses detected on the host, 
 | `assign_ipv4` | Whether to assign public IPv4. |
 | `ipv4_count` | Number of public IPv4 addresses to allocate automatically. |
 | `public_ipv4s` | Explicit public IPv4 address list. |
-| `assign_ipv6` | Whether to assign IPv6. |
-| `ipv6_count` | Number of IPv6 addresses to allocate automatically. |
-| `ipv6_addresses` | Explicit IPv6 address list. |
+| `assign_ipv6` | Set to `true` to request a dedicated public IPv6 address. |
+| `ipv6_count` | Number of public IPv6 addresses to allocate automatically. |
+| `ipv6_addresses` | List of public IPv6 addresses to assign manually. |
 
 Public address pool APIs:
 

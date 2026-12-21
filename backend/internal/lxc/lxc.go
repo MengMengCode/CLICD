@@ -415,9 +415,17 @@ func (cfg ContainerConfig) WantsNAT() bool {
 	return cfg.AssignNAT == nil || *cfg.AssignNAT
 }
 
+func (cfg ContainerConfig) wantsPublicIPv6() bool {
+	return cfg.AssignIPv6 || len(cfg.IPv6Addresses) > 0
+}
+
 func (cfg *ContainerConfig) NormalizeCreateNATMappings() error {
 	if cfg == nil {
 		return nil
+	}
+	if config.NormalizeVirtualization(cfg.Virtualization) == config.VirtualizationLXC && cfg.wantsPublicIPv6() {
+		cfg.IPv6PortMappingCount = 0
+		cfg.IPv6NATSyncIPv4 = nil
 	}
 	if cfg.IPv6PortMappingCount < 0 || cfg.IPv6PortMappingCount > 64 {
 		return fmt.Errorf("IPv6 port mapping quota must be between 0 and 64")
@@ -664,7 +672,7 @@ func (m *Manager) CreateContainer(cfg ContainerConfig) error {
 	}
 
 	ipv6Assignments := []config.IPv6Assignment{}
-	if cfg.AssignIPv6 || len(cfg.IPv6Addresses) > 0 {
+	if cfg.wantsPublicIPv6() {
 		assigned, err := m.allocateIPv6AssignmentsForContainer(id, cfg.IPv6Addresses, cfg.IPv6Count, true)
 		if err != nil {
 			_ = m.cleanupContainerStorage(lxcName)

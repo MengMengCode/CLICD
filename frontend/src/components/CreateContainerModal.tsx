@@ -96,7 +96,7 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
   const [storageLoading, setStorageLoading] = useState(true)
   const [routingInfo, setRoutingInfo] = useState<RoutingInfo | null>(null)
   const [ipv6Status, setIPv6Status] = useState<IPv6Status | null>(null)
-  const [ipv6NATStatus, setIPv6NATStatus] = useState<IPv6NATStatus | null>(null)
+  const [ipv6NATStatus, setIPv6NATStatus] = useState<IPv6NATStatus | null>()
   const [nameError, setNameError] = useState('')
 
   useEffect(() => {
@@ -132,11 +132,15 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
         if (active) console.error(error)
       })
 
-    getIPv6NATSettings().then(res => {
-      if (active) setIPv6NATStatus(res.data.data || null)
-    }).catch(() => {
-      if (active) setIPv6NATStatus(null)
-    })
+    if (form.virtualization === 'lxc') {
+      setIPv6NATStatus(undefined)
+      getIPv6NATSettings().then(res => {
+        if (active) setIPv6NATStatus(res.data.data || null)
+      }).catch(() => {
+        if (active) setIPv6NATStatus(null)
+      })
+    }
+    setIPv6Status(null)
     getIPv6Status()
       .then((res) => {
         if (!active) return
@@ -221,9 +225,13 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
   }, [isOpen])
 
   const ipv6Available = !!ipv6Status?.available
-  const ipv6NATAvailable = form.virtualization === 'lxc' && !form.lan_ipv4_mode && !!ipv6NATStatus?.settings.enabled && !!ipv6NATStatus.available
+  const isLXC = form.virtualization === 'lxc'
+  const natLabel = isLXC ? 'IPv4 NAT' : networkText.publicNAT
+  const publicIPv6Label = isLXC ? networkText.dedicatedIPv6 : networkText.publicIPv6
   const ipv6Prefixes = ipv6Status?.prefixes || []
-  const ipv6Prefix = ipv6Prefixes.length > 1 ? `${ipv6Prefixes.length} prefixes configured` : (ipv6Prefixes[0]?.prefix || '')
+  const ipv6Prefix = ipv6Prefixes.length > 1
+    ? (language === 'en' ? `${ipv6Prefixes.length} prefixes` : `${ipv6Prefixes.length} 个前缀`)
+    : (ipv6Prefixes[0]?.prefix || '')
   const publicIPv4s = hostInfo?.network.public_ipv4_addresses || []
   const ipv4Available = publicIPv4s.length > 0
   const manualIPv4s = form.public_ipv4s || []
@@ -248,6 +256,7 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
   const maxDiskGB = hostInfo?.disk.total_gb ? Math.max(1, Math.floor(hostInfo.disk.total_gb)) : undefined
   const resourceErrors = validateResourceInputs(form, maxVCPU, maxRAMMB, maxDiskGB, manualISO, selectedTemplate?.min_disk_gb)
   const lanIPv4Enabled = form.lan_ipv4_mode === 'dhcp' || form.lan_ipv4_mode === 'static'
+  const ipv6NATActive = isLXC && !form.assign_ipv6 && !lanIPv4Enabled && !!ipv6NATStatus?.settings.enabled && ipv6NATStatus.available
   const lanStaticEnabled = form.lan_ipv4_mode === 'static'
   const natEnabled = form.assign_nat !== false && !lanIPv4Enabled
   const canReservePrivateIPv4 = batchCount > 1 && form.virtualization === 'lxc' && natEnabled
@@ -284,10 +293,10 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
     : lanIPv4Enabled
       ? `${t('局域网')}: ${lanStaticEnabled ? `${form.lan_ipv4_address}/${form.lan_ipv4_prefix_len}` : 'DHCP'}`
       : natEnabled
-        ? `${networkText.publicNAT}: ${natPortCount} ${t('个端口')}`
+        ? `${natLabel}: ${natPortCount} ${t('个端口')}`
         : form.assign_ipv6
-          ? `${networkText.publicIPv6}: ${form.ipv6_count || 1}`
-          : t('未配置网络')
+          ? `${publicIPv6Label} × ${form.ipv6_count || 1}`
+          : ipv6NATActive ? networkText.sharedIPv6 : t('未配置网络')
 
   // Find next available batch index to avoid name conflicts
   const batchStartIndex = useMemo(() => {
@@ -344,7 +353,7 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
     }
 
     if (step === 2) {
-      if (!form.assign_ipv4 && !form.assign_ipv6 && !ipv6NATAvailable && form.assign_nat === false && form.lan_ipv4_mode !== 'dhcp' && form.lan_ipv4_mode !== 'static') {
+      if (!form.assign_ipv4 && !form.assign_ipv6 && !ipv6NATActive && form.assign_nat === false && !lanIPv4Enabled) {
         dialog.alert(t('网络配置有误'), t('请至少启用一种网络连接方式'))
         return false
       }
@@ -379,7 +388,7 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
       return
     }
 
-    if (!form.assign_ipv4 && !form.assign_ipv6 && !ipv6NATAvailable && form.assign_nat === false && form.lan_ipv4_mode !== 'dhcp' && form.lan_ipv4_mode !== 'static') {
+    if (!form.assign_ipv4 && !form.assign_ipv6 && !ipv6NATActive && form.assign_nat === false && !lanIPv4Enabled) {
       dialog.alert('提示', '请勾选任意一个可用网络')
       return
     }
@@ -410,7 +419,7 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
       return
     }
 
-    const boundedForm = normalizeCreateForm(form, selectedTemplate)
+    const boundedForm = normalizeCreateForm(form, ipv6NATActive, selectedTemplate)
     const wantsNAT = boundedForm.assign_nat !== false
 
     // Build batch of containers
@@ -987,22 +996,23 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
               <div className="flex items-start justify-between gap-3">
                 <Label className="flex min-w-0 flex-1 items-start gap-3">
                   <Checkbox
-
                     checked={!!form.assign_ipv6}
                     disabled={!ipv6Available}
                     onCheckedChange={(nextChecked) => setForm({ ...form, assign_ipv6: (nextChecked === true) })}
                     className="mt-1"
                   />
                   <span className="min-w-0">
-                    <span className="block font-medium text-foreground">{networkText.publicIPv6}</span>
-                    <span className="block text-xs text-muted-foreground truncate">
-                      {ipv6Available ? `${networkText.use} ${ipv6Prefix}` : formatIPv6StatusReason(ipv6Status?.reason, language, networkText.checkingIPv6Prefix)}
+                    <span className="block font-medium text-foreground">{isLXC ? networkText.assignIPv6 : networkText.publicIPv6}</span>
+                    <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                      {ipv6Available ? `${networkText.use} ${ipv6Prefix}` : formatIPv6StatusReason(ipv6Status?.reason, language, ipv6Status ? t('暂无可分配 IPv6 前缀') : networkText.checkingIPv6Prefix)}
                     </span>
                   </span>
                 </Label>
                 {form.assign_ipv6 && (
                   <span className="block w-24 shrink-0">
+                    <Label htmlFor="create-ipv6-count" className="sr-only">{language === 'en' ? 'IPv6 address count' : 'IPv6 地址数量'}</Label>
                     <NumberInput
+                      id="create-ipv6-count"
                       value={form.ipv6_count || 1}
                       min={1}
                       max={64}
@@ -1013,14 +1023,21 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
               </div>
               {form.assign_ipv6 && (
                 <div className="mt-3 space-y-3 pl-6">
+                  {isLXC && (
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {language === 'en'
+                        ? 'Inbound and outbound traffic use the container’s own public IPv6 address. The upstream network must route this address.'
+                        : '入站和出站都使用容器自己的公网 IPv6 地址。上游网络需要支持该地址的路由。'}
+                    </p>
+                  )}
                   <RadioGroup value={(form.ipv6_addresses || []).length === 0 ? 'auto' : 'manual'} onValueChange={(value) => setForm({ ...form, ipv6_addresses: value === 'auto' ? [] : [''], ...(value === 'manual' ? { ipv6_count: 1 } : {}) })} className="grid grid-cols-2 gap-3">
                     <Label className="flex items-center gap-2 text-xs text-muted-foreground">
                       <RadioGroupItem value="auto" />
-                      Random assign
+                      {t('自动分配')}
                     </Label>
                     <Label className="flex items-center gap-2 text-xs text-muted-foreground">
                       <RadioGroupItem value="manual" />
-                      Custom assign
+                      {language === 'en' ? 'Specify addresses' : '手动指定'}
                     </Label>
                   </RadioGroup>
                   {(form.ipv6_addresses || []).length > 0 && (
@@ -1036,12 +1053,33 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
                   )}
                 </div>
               )}
-            </Card>{ipv6NATAvailable && <Card className="space-y-3 px-3 py-3 text-sm">
-              <div><span className="font-medium text-foreground">IPv6 NAT</span><p className="mt-1 text-xs text-muted-foreground">{language === 'en' ? `A private IPv6 address will be assigned automatically; outbound traffic shares ${ipv6NATStatus.host_address}.` : `将自动分配内网 IPv6，出网共享宿主机 ${ipv6NATStatus.host_address}。`}</p></div>
-              <Label className="flex items-center gap-2 text-xs text-foreground"><Checkbox checked={form.ipv6_nat_sync_ipv4 !== false} onCheckedChange={nextChecked => setForm({ ...form, ipv6_nat_sync_ipv4: (nextChecked === true) })} />{language === 'en' ? 'Sync IPv4 port mappings to IPv6' : '将 IPv4 端口映射同步到 IPv6'}</Label>
-              <Field layout="row" htmlFor="create-ipv6-quota" label={language === 'en' ? 'IPv6 port quota (0 = inherit IPv4 quota)' : 'IPv6 端口配额（0 = 继承 IPv4 配额）'}><NumberInput id="create-ipv6-quota" value={form.ipv6_port_mapping_count || 0} min={0} max={64} onChange={value => setForm({ ...form, ipv6_port_mapping_count: Math.min(64, Math.max(0, Math.round(value || 0))) })} /></Field>
-              {form.ipv6_nat_sync_ipv4 === false && <p className="text-xs text-muted-foreground">{language === 'en' ? 'Add independent IPv6 mappings from the container details after creation.' : '创建完成后，可在容器详情中添加独立 IPv6 端口映射。'}</p>}
-            </Card>}</FormSection>
+            </Card>
+            {ipv6NATActive ? (
+              <Card className="space-y-3 px-3 py-3 text-sm">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{networkText.sharedIPv6}</span>
+                    <Badge variant="secondary">{language === 'en' ? 'Enabled by default' : '默认启用'}</Badge>
+                  </div>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                    {language === 'en'
+                      ? `Outbound traffic shares the host address ${ipv6NATStatus.host_address}. Inbound traffic uses port mappings to the container’s private IPv6 address.`
+                      : `自动分配内网 IPv6，出站共享宿主机地址 ${ipv6NATStatus.host_address}，入站使用端口映射。`}
+                  </p>
+                </div>
+                <Label className="flex items-center gap-2 text-xs text-foreground">
+                  <Checkbox checked={form.ipv6_nat_sync_ipv4 !== false} onCheckedChange={checked => setForm({ ...form, ipv6_nat_sync_ipv4: checked === true })} />
+                  {language === 'en' ? 'Sync IPv4 port mappings to IPv6' : '将 IPv4 端口映射同步到 IPv6'}
+                </Label>
+                <Field layout="row" htmlFor="create-ipv6-quota" label={language === 'en' ? 'IPv6 port quota (0 = inherit IPv4 quota)' : 'IPv6 端口配额（0 = 继承 IPv4 配额）'}>
+                  <NumberInput id="create-ipv6-quota" value={form.ipv6_port_mapping_count || 0} min={0} max={64} onChange={value => setForm({ ...form, ipv6_port_mapping_count: Math.min(64, Math.max(0, Math.round(value || 0))) })} />
+                </Field>
+                {form.ipv6_nat_sync_ipv4 === false && <p className="text-xs text-muted-foreground">{language === 'en' ? 'Add independent IPv6 mappings from the container details after creation.' : '创建完成后，可在容器详情中添加独立 IPv6 端口映射。'}</p>}
+              </Card>
+            ) : isLXC && !form.assign_ipv6 && (
+              <p className="text-xs leading-5 text-muted-foreground">{ipv6NATNotice(ipv6NATStatus, lanIPv4Enabled, language)}</p>
+            )}
+            </FormSection>
             <div className="min-w-0 lg:col-span-2"><FormSection title={t('NAT 与端口映射')}><Card className="px-3 py-2 text-sm">
               <div className="flex items-start justify-between gap-3">
                 <Label className="flex min-w-0 flex-1 items-start gap-3">
@@ -1063,7 +1101,7 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
                     className="mt-1"
                   />
                   <span className="min-w-0">
-                    <span className="block font-medium text-foreground">{networkText.publicNAT}</span>
+                    <span className="block font-medium text-foreground">{natLabel}</span>
                     <span className="block text-xs text-muted-foreground">
                       {natEnabled ? formatNATPortCount(natPortCount, language) : networkText.noNATPorts}
                       {natEnabled && routingInfo && (
@@ -1339,11 +1377,11 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
             <dl className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
               <ReviewItem label={t('主要网络')} value={networkSummary} />
               {reservePrivateIPv4 && <ReviewItem label={contiguousIPv4Label} value={preferredIPv4.trim() || t('自动选择')} />}
-              <ReviewItem
-                label={networkText.publicIPv6}
-                value={form.assign_ipv6 ? `${form.ipv6_count || 1} ${t('个地址')}` : t('未启用')}
-              />
-              {ipv6NATAvailable && <ReviewItem label="IPv6 NAT" value={form.ipv6_nat_sync_ipv4 !== false ? (language === 'en' ? 'Private IPv6 · sync IPv4 ports' : '内网 IPv6 · 同步 IPv4 端口') : (language === 'en' ? 'Private IPv6 · independent ports' : '内网 IPv6 · 独立端口')} />}
+              {ipv6NATActive ? (
+                <ReviewItem label={networkText.sharedIPv6} value={form.ipv6_nat_sync_ipv4 !== false ? (language === 'en' ? 'Sync IPv4 ports' : '同步 IPv4 端口') : (language === 'en' ? 'Independent IPv6 ports' : '独立管理 IPv6 端口')} />
+              ) : (
+                <ReviewItem label={publicIPv6Label} value={form.assign_ipv6 ? `${form.ipv6_count || 1} ${t('个地址')}` : t('未启用')} />
+              )}
             </dl>
             {natEnabled && (
               <div className="mt-3">
@@ -1545,7 +1583,7 @@ function validateResourceInputs(form: CreateContainerRequest, maxVCPU: number, m
   return errors
 }
 
-function normalizeCreateForm(form: CreateContainerRequest, template?: Template): CreateContainerRequest {
+function normalizeCreateForm(form: CreateContainerRequest, ipv6NATActive: boolean, template?: Template): CreateContainerRequest {
   const manualISO = form.virtualization === 'kvm' && isManualISOTemplate(template)
   const normalized = applyTemplateDefaults(form, template)
   const wantsLANDHCP = normalized.virtualization === 'lxc' && normalized.lan_ipv4_mode === 'dhcp'
@@ -1579,8 +1617,8 @@ function normalizeCreateForm(form: CreateContainerRequest, template?: Template):
     disk_gb: normalized.virtualization === 'kvm' ? Math.round(normalized.disk_gb) : normalizeLXCDisk(normalized.disk_gb),
     assign_nat: wantsNAT,
     port_mapping_count: portMappingCount,
-    ipv6_port_mapping_count: normalized.virtualization === 'lxc' && !wantsLANIPv4 ? clampInt(normalized.ipv6_port_mapping_count || 0, 0, 64, 0) : 0,
-    ipv6_nat_sync_ipv4: normalized.virtualization === 'lxc' ? normalized.ipv6_nat_sync_ipv4 !== false : undefined,
+    ipv6_port_mapping_count: ipv6NATActive ? clampInt(normalized.ipv6_port_mapping_count || 0, 0, 64, 0) : undefined,
+    ipv6_nat_sync_ipv4: ipv6NATActive ? normalized.ipv6_nat_sync_ipv4 !== false : undefined,
     extra_ports: [],
     nat_port_mappings: natPortMappings,
     management_port: managementPort,
@@ -1873,6 +1911,9 @@ const createNetworkText = {
     publicIPv4: '公网 IPv4',
     noAllocatableIPv4: '未检测到可分配公网 IPv4',
     publicIPv6: '可分配 IPv6 前缀',
+    dedicatedIPv6: '独立公网 IPv6',
+    assignIPv6: '分配独立公网 IPv6',
+    sharedIPv6: '共享宿主机 IPv6（NAT6）',
     use: '使用',
     checkingIPv6Prefix: '正在检测 IPv6 前缀...',
     publicNAT: '公网 NAT',
@@ -1882,6 +1923,9 @@ const createNetworkText = {
     publicIPv4: 'Public IPv4',
     noAllocatableIPv4: 'No allocatable public IPv4 detected',
     publicIPv6: 'Allocatable IPv6 Prefix',
+    dedicatedIPv6: 'Dedicated public IPv6',
+    assignIPv6: 'Assign a dedicated public IPv6 address',
+    sharedIPv6: 'Shared host IPv6 (NAT6)',
     use: 'Use',
     checkingIPv6Prefix: 'Checking IPv6 prefix...',
     publicNAT: 'Public NAT',
@@ -1889,8 +1933,18 @@ const createNetworkText = {
   },
 } as const
 
+function ipv6NATNotice(status: IPv6NATStatus | null | undefined, lan: boolean, language: Language) {
+  const en = language === 'en'
+  if (lan) return en ? 'Shared IPv6 (NAT6) is unavailable on a LAN interface.' : '局域网连接不支持共享 IPv6（NAT6）。'
+  if (status === undefined) return en ? 'Checking shared IPv6 (NAT6)…' : '正在检测共享 IPv6（NAT6）…'
+  if (!status) return en ? 'Could not load shared IPv6 (NAT6) settings.' : '无法读取共享 IPv6（NAT6）设置。'
+  if (!status.settings.enabled) return en ? 'Shared IPv6 (NAT6) is disabled on the host.' : '宿主机未启用共享 IPv6（NAT6）。'
+  return en ? 'Shared IPv6 (NAT6) is currently unavailable on the host.' : '宿主机的共享 IPv6（NAT6）当前不可用。'
+}
+
 function formatIPv6StatusReason(reason: string | undefined, language: Language, fallback: string) {
   if (!reason) return fallback
+  if (reason === 'IPv6 status check failed') return language === 'en' ? 'Could not check public IPv6 prefixes.' : '无法检测公网 IPv6 前缀。'
   if (reason.includes('/128 single-address IPv6 is not assignable')) {
     return language === 'en'
       ? 'No allocatable IPv6 prefix. The host only has a /128 single IPv6 address.'

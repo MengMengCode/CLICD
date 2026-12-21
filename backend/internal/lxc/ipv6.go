@@ -1605,6 +1605,9 @@ func (m *Manager) UpdateIPv6Assignments(id int, requested []string, count int, a
 	oldPrimary := c.IPv6
 	oldPrimaryPrefixLen := c.IPv6PrefixLen
 	oldPrimaryInterface := c.IPv6Interface
+	if len(oldAssignments) == 0 && oldPrimary != "" {
+		oldAssignments = append(oldAssignments, config.IPv6Assignment{Address: oldPrimary, PrefixLen: oldPrimaryPrefixLen, Interface: oldPrimaryInterface})
+	}
 
 	assignments := []config.IPv6Assignment{}
 	if auto || len(requested) > 0 {
@@ -1615,6 +1618,16 @@ func (m *Manager) UpdateIPv6Assignments(id int, requested []string, count int, a
 		assignments = allocated
 	}
 
+	// Validate and provision the shared address before retiring the public
+	// routes. A port conflict must not leave the guest with neither address.
+	restoredNAT := false
+	if len(assignments) == 0 && len(oldAssignments) > 0 && c.IPv6NATAddress == "" {
+		var err error
+		restoredNAT, err = m.restoreSharedIPv6(c)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, assignment := range oldAssignments {
 		uplink := assignment.Interface
 		if uplink == "" {
@@ -1622,9 +1635,11 @@ func (m *Manager) UpdateIPv6Assignments(id int, requested []string, count int, a
 		}
 		removeHostIPv6Routing(assignment.Address, uplink)
 	}
-	if len(oldAssignments) == 0 && oldPrimary != "" {
-		removeHostIPv6Routing(oldPrimary, oldPrimaryInterface)
-		oldAssignments = append(oldAssignments, config.IPv6Assignment{Address: oldPrimary, PrefixLen: oldPrimaryPrefixLen, Interface: oldPrimaryInterface})
+	if restoredNAT {
+		if ipv6NATGuestRunning(m, c) {
+			m.removeGuestIPv6Addresses(c.LxcName(), oldAssignments)
+		}
+		return c, nil
 	}
 
 	c.IPv6 = ""
@@ -1736,6 +1751,9 @@ func (m *Manager) ApplyIPv6(id int) error {
 		if err := ensureHostIPv6Routing(assignment.Address, uplink); err != nil {
 			return err
 		}
+		// A public address is routed in both directions. Remove any fallback
+		// left by older versions before the guest starts sending traffic.
+		removeIPv6NAT66(assignment.Address, uplink)
 	}
 	status, _ := m.GetContainerStatus(c.LxcName())
 	if status != "running" {
@@ -1748,22 +1766,6 @@ func (m *Manager) ApplyIPv6(id int) error {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("failed to apply IPv6 inside container: %v, output: %s", err, string(output))
-	}
-	for _, assignment := range c.IPv6Addresses {
-		uplink := assignment.Interface
-		if uplink == "" {
-			uplink = c.IPv6Interface
-		}
-		removeIPv6NAT66(assignment.Address, uplink)
-	}
-	if !containerIPv6ConnectivityOK(c.LxcName()) {
-		for _, assignment := range c.IPv6Addresses {
-			uplink := assignment.Interface
-			if uplink == "" {
-				uplink = c.IPv6Interface
-			}
-			ensureIPv6NAT66(assignment.Address, uplink)
-		}
 	}
 	if err := ApplyFirewallRules(c.ID); err != nil {
 		fmt.Printf("Warning: failed to re-apply firewall rules after IPv6 setup for %s: %v\n", c.Name, err)
@@ -2040,30 +2042,6 @@ func removeIPv6ForwardRules(ipv6 string) {
 	}
 }
 
-func containerIPv6ConnectivityOK(lxcName string) bool {
-	// 1. Fast ICMP ping probe
-	targets := []string{"2606:4700:4700::1111", "2001:4860:4860::8888"}
-	for _, target := range targets {
-		if exec.Command("lxc-attach", "-n", lxcName, "--", "ping", "-6", "-c", "1", "-W", "2", target).Run() == nil {
-			return true
-		}
-	}
-
-	// 2. Non-ICMP / TCP fallback probe (for environments where ICMPv6 is blocked, e.g. HE tunnel or strict firewall)
-	// Probing port 53/443 via nc, curl, wget, bash /dev/tcp, or python3
-	probeScript := `
-(nc -6 -z -w 2 2606:4700:4700::1111 53 2>/dev/null || nc -z -w 2 2606:4700:4700::1111 53 2>/dev/null || nc -6 -z -w 2 2001:4860:4860::8888 53 2>/dev/null) && exit 0
-(curl -6 -s -m 2 -o /dev/null https://[2606:4700:4700::1111] 2>/dev/null || curl -6 -s -m 2 -o /dev/null https://[2001:4860:4860::8888] 2>/dev/null) && exit 0
-(wget -6 -T 2 -q -O /dev/null https://[2606:4700:4700::1111] 2>/dev/null || wget -6 -T 2 -q -O /dev/null https://[2001:4860:4860::8888] 2>/dev/null) && exit 0
-(command -v bash >/dev/null 2>&1 && timeout 2 bash -c 'cat < /dev/null > /dev/tcp/2606:4700:4700::1111/53' 2>/dev/null) && exit 0
-(command -v python3 >/dev/null 2>&1 && python3 -c 'import socket; s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM); s.settimeout(2); s.connect(("2606:4700:4700::1111", 53)); s.close()' 2>/dev/null) && exit 0
-exit 1
-`
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "lxc-attach", "-n", lxcName, "--", "sh", "-c", probeScript).Run() == nil
-}
-
 func (m *Manager) removeGuestIPv6Addresses(lxcName string, assignments []config.IPv6Assignment) {
 	addrs := ipv6AssignmentAddresses(assignments)
 	if len(addrs) == 0 {
@@ -2079,25 +2057,20 @@ func (m *Manager) removeGuestIPv6DefaultRoute(lxcName string) {
 		fmt.Sprintf("ip -6 route del default via %s dev eth0 2>/dev/null || true", shellQuote(ipv6GatewayLinkLocal))).Run()
 }
 
-func ensureIPv6NAT66(ipv6, uplink string) {
-	if ipv6 == "" || uplink == "" {
-		return
-	}
-	rule := []string{"POSTROUTING", "-s", ipv6 + "/128", "-o", uplink, "-j", "MASQUERADE"}
-	check := append([]string{"-t", "nat", "-C"}, rule...)
-	add := append([]string{"-t", "nat", "-A"}, rule...)
-	if exec.Command("ip6tables", check...).Run() != nil {
-		exec.Command("ip6tables", add...).Run()
-	}
-}
-
 func removeIPv6NAT66(ipv6, uplink string) {
 	if ipv6 == "" || uplink == "" {
 		return
 	}
-	rule := []string{"POSTROUTING", "-s", ipv6 + "/128", "-o", uplink, "-j", "MASQUERADE"}
-	del := append([]string{"-t", "nat", "-D"}, rule...)
-	for exec.Command("ip6tables", del...).Run() == nil {
+	// Match only the exact public /128 rule previously used by ApplyIPv6.
+	// The private IPv6 SNAT and port redirection rules use separate chains/specs.
+	for {
+		_, err := runIPv6NATCommand("ip6tables", "-w", "5", "-t", "nat", "-D", "POSTROUTING", "-s", ipv6+"/128", "-o", uplink, "-j", "MASQUERADE")
+		if err != nil {
+			if !isIPTablesRuleNotFoundError(err.Error()) {
+				fmt.Printf("Warning: could not remove legacy IPv6 NAT for %s on %s: %v\n", ipv6, uplink, err)
+			}
+			return
+		}
 	}
 }
 

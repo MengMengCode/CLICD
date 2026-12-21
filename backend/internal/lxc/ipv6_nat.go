@@ -99,7 +99,12 @@ func NAT6Endpoint(c *config.Container) (guestIPv6, hostIPv6, uplink string, enab
 }
 
 func ipv6NATEligible(c *config.Container) bool {
-	return c != nil && !c.IsKVM() && !c.UsesLANIPv4()
+	if c == nil || c.IsKVM() || c.UsesLANIPv4() {
+		return false
+	}
+	// A dedicated public address replaces the default shared IPv6 allocation.
+	// Keep existing ULAs so adding a public address does not break port forwards.
+	return c.IPv6NATAddress != "" || (c.IPv6 == "" && len(c.IPv6Addresses) == 0)
 }
 
 func lxcIPv6AddressStrings(c *config.Container) []string {
@@ -160,6 +165,10 @@ func ipv6NATAddress(settings config.IPv6NATSettings, id int) (string, error) {
 func prepareIPv6NATAddress(c *config.Container) error {
 	ipv6NATMu.Lock()
 	defer ipv6NATMu.Unlock()
+	return prepareIPv6NATAddressLocked(c)
+}
+
+func prepareIPv6NATAddressLocked(c *config.Container) error {
 	settings := currentIPv6NATSettings()
 	if !settings.Enabled || !ipv6NATEligible(c) {
 		return nil
@@ -173,6 +182,50 @@ func prepareIPv6NATAddress(c *config.Container) error {
 	}
 	c.IPv6NATAddress = address
 	return nil
+}
+
+// restoreSharedIPv6 switches a public-only guest back to the bridge default.
+// Its old guest addresses and host routes stay live until this succeeds.
+func (m *Manager) restoreSharedIPv6(c *config.Container) (bool, error) {
+	ipv6NATMu.Lock()
+	defer ipv6NATMu.Unlock()
+	old := *c
+	next := old
+	next.IPv6, next.IPv6PrefixLen, next.IPv6Interface, next.IPv6Addresses = "", 0, "", nil
+	if err := prepareIPv6NATAddressLocked(&next); err != nil || next.IPv6NATAddress == "" {
+		return false, err
+	}
+	portMappingMutationMu.Lock()
+	defer portMappingMutationMu.Unlock()
+	if err := validateIPv6MappingInventory(&next); err != nil {
+		return false, err
+	}
+	files, err := captureIPv6NATFiles(m, &old)
+	if err != nil {
+		return false, err
+	}
+	// The port and firewall managers look up the live container by ID.
+	setAddresses := func(src *config.Container) {
+		c.IPv6, c.IPv6PrefixLen, c.IPv6Interface = src.IPv6, src.IPv6PrefixLen, src.IPv6Interface
+		c.IPv6Addresses, c.IPv6NATAddress = src.IPv6Addresses, src.IPv6NATAddress
+	}
+	setAddresses(&next)
+	err = m.applyIPv6NATLocked(&next)
+	if err == nil {
+		err = saveIPv6NATConfig()
+		if err == nil {
+			return true, nil
+		}
+		// applyIPv6NATLocked rolls back its own failed changes. Undo a
+		// successful application here if persistence failed afterwards.
+		err = errors.Join(err, cleanIPv6NATPorts(m, next.ID))
+		iptablesMu.Lock()
+		err = errors.Join(err, removeIPv6NATCore(&next))
+		iptablesMu.Unlock()
+	}
+	setAddresses(&old)
+	return false, errors.Join(err, restoreIPv6NATFiles(files),
+		updateIPv6NATGuest(m, &old, next.IPv6NATAddress, false), applyIPv6NATFirewall(old.ID))
 }
 
 func inspectIPv6NATHost(settings config.IPv6NATSettings) (ipv6NATHost, error) {

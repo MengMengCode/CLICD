@@ -1513,6 +1513,7 @@ function examplePathFor(method: HttpMethod, path: string) {
 function endpointNoteFor(key: string) {
   const notes: string[] = []
   if (key === 'POST /api/v1/containers') {
+    notes.push('Bridged LXC containers use shared IPv6 when IPv6 NAT is enabled. Set assign_ipv6=true to allocate dedicated public IPv6 addresses for both inbound and outbound traffic. IPv4 NAT remains independent.')
     notes.push('Linux container creation supports ssh_auth_mode=auto_password|password|key. Public IPv4, IPv6, and NAT can be configured with assign_nat, assign_ipv4, and assign_ipv6.')
     notes.push('Set management_port to choose the public/source port for SSH (target 22) or Windows RDP (target 3389). Omit it or pass 0 for automatic allocation.')
     notes.push('For other custom NAT rules, use nat_port_mappings with host_port (public/source port), container_port (target port), and protocol=tcp|udp. extra_ports remains accepted for compatibility and maps each port to the same port inside the container.')
