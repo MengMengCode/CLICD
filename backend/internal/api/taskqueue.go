@@ -1305,11 +1305,25 @@ func validateCreateStoragePool(cfg *lxc.ContainerConfig) error {
 	if cfg.Virtualization == config.VirtualizationKVM {
 		required = config.StorageContentKVM
 	}
-	requiredBytes := int64(math.Round(cfg.DiskGB*1024)) * 1024 * 1024
+	requiredBytes, ok := diskGBToBytes(cfg.DiskGB)
+	if !ok {
+		return fmt.Errorf("disk size %.0f GB does not fit in the supported range", cfg.DiskGB)
+	}
 	pool, err := config.SelectStoragePoolForContent(required, cfg.StoragePoolID, requiredBytes)
 	if err != nil {
 		return err
 	}
 	cfg.StoragePoolID = pool.ID
 	return nil
+}
+
+// diskGBToBytes converts a disk size to bytes and reports false when the
+// result would overflow int64, including room for the pool's free-space
+// reserve, so an overflow can never be clamped to zero by the selector.
+func diskGBToBytes(diskGB float64) (int64, bool) {
+	const maxDiskGB = float64(math.MaxInt64)/(1024*1024*1024) - 1
+	if diskGB > maxDiskGB {
+		return 0, false
+	}
+	return int64(math.Round(diskGB*1024)) * 1024 * 1024, true
 }
