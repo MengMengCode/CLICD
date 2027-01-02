@@ -75,6 +75,8 @@ const defaultForm: CreateContainerRequest = {
 const KVM_MIN_VCPU = 1
 const KVM_MIN_RAM_MB = 1024
 const KVM_MIN_DISK_GB = 10
+// Matches storagePoolFreeReserveBytes in backend/internal/config/config.go.
+const STORAGE_POOL_FREE_RESERVE_BYTES = 256 * 1024 * 1024
 
 export default function CreateContainerModal({ isOpen, onClose, onSuccess, existingNames = [] }: CreateContainerModalProps) {
   const navigate = useNavigate()
@@ -247,13 +249,26 @@ export default function CreateContainerModal({ isOpen, onClose, onSuccess, exist
     return (storageInfo?.pools || []).filter((pool) => pool.enabled && pool.available !== false && (pool.content_types || []).includes(content))
   }, [storageInfo, form.virtualization])
   const storageReady = storagePools.length > 0
+  const diskStepGB = form.virtualization === 'lxc' ? 0.25 : 1
+  const maxDiskGB = useMemo(() => {
+    const requested = form.storage_pool_id ? storagePools.filter((pool) => pool.id === form.storage_pool_id) : []
+    const candidates = requested.length > 0 ? requested : storagePools
+    // A failed capacity probe reports zero size and free bytes while the pool
+    // stays available. Treat that as unknown capacity instead of a full pool.
+    const usable = candidates
+      .map((pool) => (typeof pool.free_bytes === 'number' && typeof pool.size_bytes === 'number' && pool.size_bytes > 0
+        ? Math.floor((pool.free_bytes - STORAGE_POOL_FREE_RESERVE_BYTES) / (1024 ** 3) / diskStepGB) * diskStepGB
+        : undefined))
+      .filter((gb): gb is number => gb !== undefined)
+    if (usable.length > 0) return Math.max(0, ...usable)
+    return hostInfo?.disk.total_gb ? Math.max(1, Math.floor(hostInfo.disk.total_gb)) : undefined
+  }, [storagePools, form.storage_pool_id, diskStepGB, hostInfo])
 
   useEffect(() => {
     if (hostInfo && !kvmAvailable && form.virtualization === 'kvm') {
       setForm((prev) => applyTemplateDefaults({ ...prev, virtualization: 'lxc', template_id: '' }))
     }
   }, [hostInfo, kvmAvailable, form.virtualization])
-  const maxDiskGB = hostInfo?.disk.total_gb ? Math.max(1, Math.floor(hostInfo.disk.total_gb)) : undefined
   const resourceErrors = validateResourceInputs(form, maxVCPU, maxRAMMB, maxDiskGB, manualISO, selectedTemplate?.min_disk_gb)
   const lanIPv4Enabled = form.lan_ipv4_mode === 'dhcp' || form.lan_ipv4_mode === 'static'
   const ipv6NATActive = isLXC && !form.assign_ipv6 && !lanIPv4Enabled && !!ipv6NATStatus?.settings.enabled && ipv6NATStatus.available
@@ -1576,7 +1591,7 @@ function validateResourceInputs(form: CreateContainerRequest, maxVCPU: number, m
     errors.disk_gb = '请输入磁盘'
   } else if (form.disk_gb < minDiskGB) {
     errors.disk_gb = `不能小于 ${minDiskGB} GB`
-  } else if (maxDiskGB && form.disk_gb > maxDiskGB) {
+  } else if (maxDiskGB !== undefined && form.disk_gb > maxDiskGB) {
     errors.disk_gb = `不能大于 ${maxDiskGB} GB`
   }
 

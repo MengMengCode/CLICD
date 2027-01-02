@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"clicd/internal/config"
@@ -91,6 +93,14 @@ func TestValidateRuntimeResourceRequest_DiskLimits(t *testing.T) {
 	}
 }
 
+func TestValidateRuntimeResourceRequest_DiskIsNotCappedByHostRoot(t *testing.T) {
+	// A container disk is created on the selected storage pool; its free space is
+	// checked by validateCreateStoragePool, so the host root disk is not a limit.
+	if err := validateRuntimeResourceRequest(config.VirtualizationLXC, "alpine-3.21", 1.0, 512, 1e9); err != nil {
+		t.Fatalf("unexpected error for a disk larger than the host root disk: %v", err)
+	}
+}
+
 func TestNormalizeCreateResourceLimits_DiskParsing(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -144,5 +154,42 @@ func TestNormalizeCreateResourceLimits_DiskParsing(t *testing.T) {
 				t.Errorf("expected DiskGB %.2f, got %.2f", tc.expectedGB, cfg.DiskGB)
 			}
 		})
+	}
+}
+
+func TestValidateCreateStoragePoolRejectsUnrepresentableDiskSize(t *testing.T) {
+	previous := config.AppConfig
+	// The path does not exist, so the free-space probe reports the pool as
+	// unavailable and selection fails for any representable request. That
+	// keeps the test independent of the host's real disk sizes.
+	config.AppConfig = &config.ClicdConfig{StoragePools: []config.StoragePool{{
+		ID:           "primary",
+		Path:         filepath.Join(t.TempDir(), "missing"),
+		ContentTypes: []string{config.StorageContentLXC},
+		Enabled:      true,
+	}}}
+	t.Cleanup(func() { config.AppConfig = previous })
+
+	// 8589934592 GB does not fit into int64 bytes. The conversion must not
+	// overflow to a negative size that the pool selector clamps to zero.
+	overflow := lxc.ContainerConfig{DiskGB: 8589934592, Virtualization: config.VirtualizationLXC}
+	err := validateCreateStoragePool(&overflow)
+	if err == nil {
+		t.Fatal("expected an unrepresentable disk size to fail storage pool selection")
+	}
+	if !strings.Contains(err.Error(), "does not fit") {
+		t.Fatalf("expected an overflow error, got: %v", err)
+	}
+
+	// A representable size fails for the real reason (pool unavailable),
+	// which shows the error above is specific to the overflow and not a
+	// generic rejection of large disks.
+	big := lxc.ContainerConfig{DiskGB: 1e9, Virtualization: config.VirtualizationLXC}
+	bigErr := validateCreateStoragePool(&big)
+	if bigErr == nil {
+		t.Fatal("expected the unavailable pool to reject the representable size")
+	}
+	if strings.Contains(bigErr.Error(), "does not fit") {
+		t.Fatalf("a representable size must not report an overflow: %v", bigErr)
 	}
 }

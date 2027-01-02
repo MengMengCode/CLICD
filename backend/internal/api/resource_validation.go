@@ -28,14 +28,8 @@ func validateContainerResourceRequest(vcpu float64, ramMB int, diskGB float64) e
 	if diskGB <= 0 {
 		return fmt.Errorf("disk must be greater than 0")
 	}
-	if host.Disk.TotalGB > 0 {
-		maxDiskGB := host.Disk.TotalGB
-		if maxDiskGB < 1 {
-			maxDiskGB = 1
-		}
-		if diskGB > maxDiskGB {
-			return fmt.Errorf("disk cannot exceed host disk (%.0f GB)", maxDiskGB)
-		}
-	}
+	// The container disk lives on the selected storage pool, not on the host
+	// root filesystem. validateCreateStoragePool checks the selected pool's
+	// free space against the requested disk size.
 	return nil
 }
